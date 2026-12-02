@@ -4,13 +4,158 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
-
-	secret "github.com/uchaloop/confmaker/v2/internal/testsecret"
 )
+
+func TestJSONRejectsNonReflexiveKeys(t *testing.T) {
+	for _, raw := range []string{`[{"NaN":1}]`, `[{"1":2,"NaN":3}]`} {
+		_, err := Load[struct {
+			Values []map[floatStructKey]int `env:"VALUES" envFormat:"json"`
+		}]("app", WithEnv(map[string]string{"APP_VALUES": raw}))
+		p := ConfigErrors(err)
+		var semantic *json.SemanticError
+		if len(p) != 1 || p[0].Kind != ErrorParse || p[0].VariableName != "APP_VALUES" || !errors.As(err, &semantic) {
+			t.Fatalf("expected contextual parse error, got %v", err)
+		}
+	}
+}
+
+func TestJSONTextNaNValuesRemainSupported(t *testing.T) {
+	type config struct {
+		Values map[floatStructKey]floatStructKey `env:"VALUES" envFormat:"json"`
+	}
+	cfg, err := Load[config]("app", WithEnv(map[string]string{"APP_VALUES": `{"1":"NaN","2":"3"}`}))
+	if err != nil || !math.IsNaN(cfg.Values[floatStructKey{Number: 1}].Number) || cfg.Values[floatStructKey{Number: 2}].Number != 3 {
+		t.Fatalf("text values: %+v %v", cfg, err)
+	}
+	raw, err := renderJSON(reflect.ValueOf(cfg.Values))
+	if err != nil || raw != `{"1":"NaN","2":"3"}` {
+		t.Fatalf("text values failed to render: %s %v", raw, err)
+	}
+
+	_, err = Load[struct {
+		Values map[floatStructKey]int `env:"VALUES,secret" envFormat:"json"`
+	}]("app", WithEnv(map[string]string{"APP_VALUES": `{"NaN":1}`}))
+	if err == nil || strings.Contains(err.Error(), "NaN") {
+		t.Fatalf("secret key parse error: %v", err)
+	}
+}
+
+type hintJSONSlice []string
+
+func (v *hintJSONSlice) UnmarshalJSON(raw []byte) error {
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return err
+	}
+
+	*v = hintJSONSlice{text}
+	return nil
+}
+
+type hintJSONMap map[string]string
+
+func (v *hintJSONMap) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	var text string
+	if err := json.UnmarshalDecode(dec, &text); err != nil {
+		return err
+	}
+
+	*v = hintJSONMap{"value": text}
+	return nil
+}
+
+type hintDualSlice []string
+
+func (v *hintDualSlice) UnmarshalText(raw []byte) error {
+	*v = hintDualSlice{string(raw)}
+	return nil
+}
+
+func (*hintDualSlice) UnmarshalJSON([]byte) error {
+	return errors.New("JSON method must not override the text codec")
+}
+
+func TestJSONCustomDecoderEmptyHint(t *testing.T) {
+	t.Run("UnmarshalJSON", func(t *testing.T) { checkCustomJSONHint(t, hintJSONSlice{"value"}) })
+	t.Run("UnmarshalJSONFrom", func(t *testing.T) { checkCustomJSONHint(t, hintJSONMap{"value": "value"}) })
+}
+
+func checkCustomJSONHint[T any](t *testing.T, want T) {
+	t.Helper()
+	for _, raw := range []string{"", " \t\n"} {
+		_, err := loadJSONValue[T](raw)
+		if err == nil || !strings.Contains(err.Error(), "custom JSON decoder") {
+			t.Fatalf("expected a custom decoder hint, got %v", err)
+		}
+		for _, misleading := range []string{"write []", "write {}", "write null", "or null", "JSON string"} {
+			if strings.Contains(err.Error(), misleading) {
+				t.Fatalf("hint assumes the custom decoder's representation: %v", err)
+			}
+		}
+	}
+
+	got, err := loadJSONValue[T](`"value"`)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("custom decoder did not load: got %v, error %v", got, err)
+	}
+}
+
+type hintTextSlice []string
+
+func (v *hintTextSlice) UnmarshalText(raw []byte) error {
+	*v = hintTextSlice{string(raw)}
+	return nil
+}
+
+type hintTextMap map[string]string
+
+func (v *hintTextMap) UnmarshalText(raw []byte) error {
+	*v = hintTextMap{"value": string(raw)}
+	return nil
+}
+
+type hintTextArray [1]string
+
+func (v *hintTextArray) UnmarshalText(raw []byte) error {
+	v[0] = string(raw)
+	return nil
+}
+
+func TestJSONTextCollectionEmptyHint(t *testing.T) {
+	t.Run("text before JSON", func(t *testing.T) { checkJSONTextHint(t, hintDualSlice{"value"}) })
+	t.Run("slice", func(t *testing.T) { checkJSONTextHint(t, hintTextSlice{"value"}) })
+	t.Run("map", func(t *testing.T) { checkJSONTextHint(t, hintTextMap{"value": "value"}) })
+	t.Run("array", func(t *testing.T) { checkJSONTextHint(t, hintTextArray{"value"}) })
+	t.Run("pointer", func(t *testing.T) {
+		want := hintTextSlice{"value"}
+		checkJSONTextHint(t, &want)
+	})
+}
+
+func checkJSONTextHint[T any](t *testing.T, want T) {
+	t.Helper()
+	for _, raw := range []string{"", " \t\n"} {
+		_, err := loadJSONValue[T](raw)
+		if err == nil || !strings.Contains(err.Error(), "JSON string") {
+			t.Fatalf("expected a JSON string hint, got %v", err)
+		}
+		for _, misleading := range []string{"write []", "write {}", "write null", "or null"} {
+			if strings.Contains(err.Error(), misleading) {
+				t.Fatalf("hint recommends an incompatible representation: %v", err)
+			}
+		}
+	}
+
+	got, err := loadJSONValue[T](`"value"`)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("JSON string did not load: got %v, error %v", got, err)
+	}
+}
 
 type jsonCollectionConfig struct {
 	Headers map[string]string        `env:"HEADERS" envFormat:"json"`
@@ -142,11 +287,8 @@ func (v *jsonTextValue) UnmarshalText(raw []byte) error {
 
 	return nil
 }
+
 func (v jsonTextValue) MarshalText() ([]byte, error) { return []byte(v.value), nil }
-
-type jsonTextWithSecret struct{ hidden secret.Secret }
-
-func (*jsonTextWithSecret) UnmarshalText([]byte) error { return nil }
 
 func TestJSONRejectsStructsAndUnsupportedTypes(t *testing.T) {
 	rejectJSONType[struct{ Host string }](t)
@@ -248,8 +390,10 @@ func (v *jsonDualText) UnmarshalText(raw []byte) error {
 }
 
 func (v *jsonDualText) MarshalText() ([]byte, error) { return []byte(v.Value), nil }
-func (*jsonDualText) UnmarshalJSON([]byte) error     { panic("JSON method must not run") }
-func (*jsonDualText) MarshalJSON() ([]byte, error)   { panic("JSON method must not run") }
+
+func (*jsonDualText) UnmarshalJSON([]byte) error { panic("JSON method must not run") }
+
+func (*jsonDualText) MarshalJSON() ([]byte, error) { panic("JSON method must not run") }
 
 type jsonTextDefaults struct {
 	Values []jsonDualText                `env:"VALUES" envFormat:"json"`

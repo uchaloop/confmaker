@@ -12,7 +12,8 @@ var errMarshalDefault = errors.New("default cannot be marshaled")
 
 type brokenText int
 
-func (*brokenText) UnmarshalText([]byte) error   { return nil }
+func (*brokenText) UnmarshalText([]byte) error { return nil }
+
 func (*brokenText) MarshalText() ([]byte, error) { return nil, errMarshalDefault }
 
 type brokenTextConfig struct {
@@ -127,6 +128,7 @@ type ambiguousDefaults struct {
 }
 
 func (c *ambiguousDefaults) SetDefaults() { c.Items = []string{"a,b"} }
+
 func TestManifestRejectsAmbiguousDefaultWithContext(t *testing.T) {
 	r, err := Manifest[ambiguousDefaults]("app", IncludeDefaults())
 	if err != nil || len(r.Problems) != 1 || r.Problems[0].FieldPath != "Items" || r.Problems[0].VariableName != "APP_ITEMS" {
@@ -156,7 +158,8 @@ func TestManifestRequiresEncoderForCustomDecoder(t *testing.T) {
 
 type duplicateTextKey int
 
-func (*duplicateTextKey) UnmarshalText([]byte) error  { return nil }
+func (*duplicateTextKey) UnmarshalText([]byte) error { return nil }
+
 func (duplicateTextKey) MarshalText() ([]byte, error) { return []byte("same"), nil }
 
 func TestDuplicateEncodedMapKeysAreRejected(t *testing.T) {

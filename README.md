@@ -11,7 +11,8 @@ Loader, handles and diagnostics. Fx wiring is provided separately by
 [confx](https://github.com/uchaloop/confx).
 
 The core module has no external dependencies, including its unit tests.
-This README describes v2; use the documentation for your installed version.
+This README describes the current branch, including the fixes prepared for
+v2.2.1. For an installed release, use its tagged documentation.
 
 [Install](#installation) · [Quick start](#quick-start) · [Lifecycle](#how-it-works) · [ENV](#built-in-env-engine) · [Engines](#custom-engines) · [Diagnostics](#errors-and-diagnostics) · [Manifest](#manifest-and-exports) · [Reference](#reference)
 
@@ -179,15 +180,20 @@ encoding.TextUnmarshaler types, and one pointer level to a scalar/text type.
 Plain lists and maps support scalar/text values. JSON supports arrays, slices,
 maps and nested collections; ordinary structs are rejected at every depth.
 Text types use JSON strings and text methods, not their JSON methods.
-Pointer chains, pointers to collections and pointers inside collections are rejected.
+Pointer chains, pointers to ordinary collections and pointers inside collections
+are rejected. One pointer level to a named collection with a text codec is supported.
 No automatic traversal of custom text types' internal state is performed.
 
 Present ENV replaces the entire field, including collections. There is no merge.
+Custom text decoders receive a fresh zero value, not the field's defaults.
 Plain syntax has no quoting/escaping language; choose another separator or JSON.
 Duplicate map keys and padded plain key/value text are errors. JSON null clears
-maps/slices; null is invalid for nonnullable values. Durations use text such as
-30s, including JSON strings. Interfaces, complex, uintptr and byte collections
-without custom text forms are unsupported. Map keys must satisfy codec rules.
+ordinary maps/slices; null is invalid for nonnullable values. Text codecs require
+JSON strings; custom JSON decoders define their own input representation.
+Durations use text such as 30s, including JSON strings.
+Interfaces, complex, uintptr and byte collections without custom text forms are
+unsupported. Map keys must compare equal to themselves,
+including custom text keys in JSON; NaN keys are rejected.
 
 Unknown variables under registered prefixes are errors; unrelated ENV is ignored.
 AllowUnknown exempts specified prefixes. Required/notEmpty concern the supplied
@@ -348,6 +354,13 @@ Schema errors return no manifest. Default-render failures stay in
 are always redacted and are never marshaled. See [DefaultInfo] for default states
 and [ManifestResult] for the result contract.
 
+JSON defaults with custom JSON or text encoders but no corresponding decoder are
+marked `unrenderable`. Custom JSON decoders without an encoder are also
+`unrenderable`; their ENV loading remains supported.
+Text types still use text methods in both directions.
+For paired custom codecs, the application owns their round-trip consistency;
+manifest generation does not execute decoders to verify it.
+
 ### Optional application flag
 
 Import `github.com/uchaloop/confmaker/v2/confcli` to add
@@ -373,8 +386,10 @@ return loader.Load()
 
 Register configurations before this fragment. `args` contains command-line
 arguments without the executable name, and `writer` is an `io.Writer`.
-`Describe` accepts a loader or another `ManifestSource`, such as `confx.Modules`.
-Defaults are evaluated only with explicit `IncludeDefaults()`.
+`Describe` accepts a loader or another `ManifestSource`, such as `*confx.App`.
+With a loader, defaults are evaluated only with explicit `IncludeDefaults()`.
+Other sources control their own default policy: `confx.App` includes defaults
+unless configured with `WithManifestOptions()`.
 
 The helper uses a private flag set. `-help` prints usage and returns `true, nil`;
 unknown flags and positional arguments return errors. Handle errors before deciding
@@ -387,6 +402,8 @@ whether to continue startup. For applications with their own flags, use
 Use the secret tag or a type implementing `interface { IsSensitive() }`. The marker
 is inspected, never called; value and pointer receivers are recognized. Sensitive
 collection elements or keys make the whole field sensitive. No opt-out exists.
+The marker applies to a leaf ENV value. A marker on a nested configuration struct
+does not propagate to its child fields; mark each sensitive leaf explicitly.
 The core does not depend on secret. `secret.Secret` implements the marker from
 `secret/v2 v2.2.0`; older versions require explicit secret tags.
 

@@ -2,10 +2,48 @@ package confmaker
 
 import (
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+type appendTextList []string
+
+func (v *appendTextList) UnmarshalText(raw []byte) error {
+	*v = append(*v, string(raw))
+	return nil
+}
+
+type replaceTextConfig struct {
+	Value   appendTextList  `env:"VALUE"`
+	Pointer *appendTextList `env:"POINTER"`
+}
+
+func (c *replaceTextConfig) SetDefaults() {
+	c.Value = appendTextList{"default"}
+	v := appendTextList{"default"}
+	c.Pointer = &v
+}
+
+func TestTextFieldsReplaceDefaults(t *testing.T) {
+	for _, raw := range []string{"env", ""} {
+		t.Run(raw, func(t *testing.T) {
+			cfg, err := Load[replaceTextConfig]("app", WithEnv(map[string]string{"APP_VALUE": raw, "APP_POINTER": raw}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := appendTextList{raw}
+			if !reflect.DeepEqual(cfg.Value, want) || cfg.Pointer == nil || !reflect.DeepEqual(*cfg.Pointer, want) {
+				t.Fatalf("value=%v pointer=%v, want %v", cfg.Value, cfg.Pointer, want)
+			}
+		})
+	}
+	cfg, err := Load[replaceTextConfig]("app", WithEnv(nil))
+	if err != nil || !reflect.DeepEqual(cfg.Value, appendTextList{"default"}) || cfg.Pointer == nil || !reflect.DeepEqual(*cfg.Pointer, appendTextList{"default"}) {
+		t.Fatalf("missing ENV changed defaults: %+v, %v", cfg, err)
+	}
+}
 
 // money stands in for the library types a config reaches for - a decimal, a
 // nullable, a timestamp: a struct that decodes itself through a pointer-receiver

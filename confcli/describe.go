@@ -71,7 +71,9 @@ type ManifestSource interface {
 // A successful description or help request returns true, nil. On any error,
 // the caller must stop startup and choose how to report it.
 //
-// Defaults are evaluated only when explicitly requested with c.IncludeDefaults.
+// With a Loader source, defaults are evaluated only when explicitly requested
+// with c.IncludeDefaults. Other ManifestSource implementations control their own
+// default evaluation policy; opts are forwarded to the source unchanged.
 // Unknown flags and positional arguments are rejected. Applications with their
 // own flags should use MakeDescribeFlag instead. Help and descriptions go to
 // writer; parse errors are returned without printing. Describe never exits the

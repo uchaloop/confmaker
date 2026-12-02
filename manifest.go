@@ -2,8 +2,26 @@ package confmaker
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 )
+
+// DefaultState describes evaluation without claiming an explicit default exists.
+type DefaultState string
+
+const (
+	DefaultNotEvaluated DefaultState = "not_evaluated"
+	DefaultZero         DefaultState = "zero"
+	DefaultRendered     DefaultState = "rendered"
+	DefaultRedacted     DefaultState = "redacted"
+	DefaultUnrenderable DefaultState = "unrenderable"
+)
+
+// DefaultInfo holds ENV text only when State is DefaultRendered.
+type DefaultInfo struct {
+	State DefaultState
+	Text  string
+}
 
 // ErrManifestUnsupported indicates that a custom engine does not provide manifests.
 var ErrManifestUnsupported = errors.New("manifest requires the built-in engine")
@@ -44,9 +62,11 @@ type ManifestOption interface {
 }
 
 type manifestSettings struct{ isDefaultsIncluded bool }
+
 type manifestOption func(*manifestSettings)
 
-func (manifestOption) describeOption()                     {}
+func (manifestOption) describeOption() {}
+
 func (o manifestOption) applyManifest(s *manifestSettings) { o(s) }
 
 // IncludeDefaults evaluates root defaults once per configuration on fresh instances
@@ -163,4 +183,32 @@ func Manifest[T any](name string, opts ...DescribeOption) (ManifestResult, error
 	l := MakeLoader()
 	l.Register[T](name, configs...)
 	return l.Manifest(manifests...)
+}
+
+func evaluateDefaults(d descriptor, variables []Variable) []ManifestProblem {
+	root := reflect.ValueOf(d.defaults()).Elem()
+	var problems []ManifestProblem
+	for i, f := range d.fields {
+		if f.IsSecret {
+			continue
+		}
+		target := root.FieldByIndex(f.index)
+		if target.IsZero() {
+			variables[i].Default = DefaultInfo{State: DefaultZero}
+			continue
+		}
+		text, err := f.render(target)
+		if err != nil {
+			variables[i].Default = DefaultInfo{State: DefaultUnrenderable}
+			problems = append(problems, ManifestProblem{
+				Kind:         ErrorDefaultRender,
+				InstanceName: d.instanceName,
+				VariableName: f.Name,
+				FieldPath:    f.field,
+			})
+		} else {
+			variables[i].Default = DefaultInfo{State: DefaultRendered, Text: text}
+		}
+	}
+	return problems
 }

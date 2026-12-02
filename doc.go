@@ -41,8 +41,9 @@
 // Supported fields include scalars, durations, custom encoding.TextUnmarshaler types,
 // plain scalar/text collections, and JSON collections. Nested configuration structs
 // use envPrefix and are held by value. Pointers allow one level over scalar/text
-// values, not collections or collection elements. JSON rejects ordinary structs and
-// uses text methods for custom text types. The envDefault tag is not supported.
+// values, including named collections with a text codec. Pointers to ordinary
+// collections and pointers inside collections are rejected. JSON rejects ordinary
+// structs and uses text methods for custom text types. The envDefault tag is not supported.
 // No files, external secret stores or application lifecycles are managed by this engine.
 //
 // # Custom engines
@@ -72,8 +73,9 @@
 //
 // # Manifest and exports
 //
-// [Manifest] and [Loader.Manifest] describe built-in schemas without reading ENV or
-// running user methods. [IncludeDefaults] explicitly evaluates fresh defaults;
+// [Manifest] and [Loader.Manifest] describe built-in schemas without reading ENV.
+// The standalone [Manifest] may call EnvPrefix during registration; [Loader.Manifest]
+// reuses the resolved schema. [IncludeDefaults] explicitly evaluates fresh defaults;
 // render failures are recorded in [ManifestResult.Problems] without losing the schema.
 // Loaded values are never used. Sensitive defaults are never rendered.
 //
@@ -84,7 +86,7 @@
 //
 // # Sensitive values and concurrency
 //
-// [SensitiveValue] or env:",secret" marks a whole field as sensitive. The marker is
+// [SensitiveValue] or env:"TOKEN,secret" marks a whole field as sensitive. The marker is
 // inspected by type, never called. User Validate methods and custom engines must
 // avoid disclosing secrets in their errors. The core has no external module dependencies.
 //

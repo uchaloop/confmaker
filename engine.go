@@ -3,7 +3,6 @@ package confmaker
 import (
 	"context"
 	"errors"
-	"fmt"
 	"reflect"
 )
 
@@ -163,26 +162,6 @@ func (l *Loader) loadEngine(ctx context.Context, regs []*registration, report *L
 		if err != nil {
 			errs = append(errs, err)
 		}
-	}
-
-	return errors.Join(errs...)
-}
-
-// Identity is checked before schema filtering so even invalid declarations reserve
-// their names for the common preflight check.
-func checkIdentityConflicts(regs []*registration) error {
-	seen := make(map[string]bool)
-	var errs []error
-	for _, r := range regs {
-		if seen[r.name] {
-			errs = append(errs, wrapConfigError(r.name, makeConfigError(
-				ErrorConflict,
-				"",
-				"",
-				fmt.Errorf("instance name %q is registered more than once", r.name),
-			)))
-		}
-		seen[r.name] = true
 	}
 
 	return errors.Join(errs...)

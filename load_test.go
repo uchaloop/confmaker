@@ -436,20 +436,20 @@ func TestSecretReadsAnyText(t *testing.T) {
 	}
 }
 
-var poolValidationCause = errors.New("min_conns exceeds max_conns")
+var errPoolValidationCause = errors.New("min_conns exceeds max_conns")
 
 type poolValidationConfig struct{}
 
 func (poolValidationConfig) Validate() error {
 	return fmt.Errorf("pool: %w", errors.Join(
 		errors.New("max_conns must be positive"),
-		poolValidationCause,
+		errPoolValidationCause,
 	))
 }
 
 func TestLoadPreservesValidationContextAndCause(t *testing.T) {
 	_, err := Load[poolValidationConfig]("store", WithEnv(nil))
-	if !errors.Is(err, poolValidationCause) {
+	if !errors.Is(err, errPoolValidationCause) {
 		t.Fatal("validation cause was lost", err)
 	}
 

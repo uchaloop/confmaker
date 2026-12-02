@@ -20,6 +20,7 @@ func TestLoadContextPreCanceled(t *testing.T) {
 		t.Fatalf("%v %d", err, calls)
 	}
 }
+
 func TestLoadContextWaiterCanceled(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	defer func() {
@@ -52,6 +53,7 @@ func TestLoadContextWaiterCanceled(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
 func TestLoadContextOwnerCanceled(t *testing.T) {
 	entered := make(chan struct{})
 	calls, callbacks := 0, 0
@@ -87,6 +89,7 @@ func (*cancelDefaults) SetDefaults() { stageCancel() }
 type cancelValidation struct{}
 
 func (*cancelValidation) Validate() error { stageCancel(); return nil }
+
 func TestLoadContextStageBoundaries(t *testing.T) {
 	for _, stage := range []string{"defaults", "engine", "validation"} {
 		t.Run(stage, func(t *testing.T) {
@@ -122,6 +125,7 @@ func TestLoadContextStageBoundaries(t *testing.T) {
 		})
 	}
 }
+
 func TestLoadContextPublishedResult(t *testing.T) {
 	l := MakeLoader(WithEngine(EngineFunc(func(context.Context, LoadRequest) error { return nil })))
 	l.Register[engineConfig]("x")
@@ -162,6 +166,7 @@ func TestLoadContextRetainsEarlierErrors(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
 func TestLoadContextBuiltinCanceledBeforeValidate(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
