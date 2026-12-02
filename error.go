@@ -6,6 +6,26 @@ import (
 	"strings"
 )
 
+// describeParseError reports a value that would not parse. The value of a secret
+// is left out: the variable is named, never its contents.
+func describeParseError(b fieldSpec, err error) error {
+	if b.IsSecret {
+		return makeConfigError(
+			ErrorParse,
+			b.Name,
+			b.field,
+			fmt.Errorf("variable %q holds a value that is not valid for %s", b.Name, b.Type),
+		)
+	}
+
+	return makeConfigError(
+		ErrorParse,
+		b.Name,
+		b.field,
+		fmt.Errorf("variable %q: %w", b.Name, err),
+	)
+}
+
 // configError labels each error line with its instance name.
 type configError struct {
 	name string

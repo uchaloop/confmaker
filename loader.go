@@ -60,15 +60,6 @@ type registration struct {
 	fillEngine func(context.Context, Engine, any) error
 }
 
-// descriptor carries immutable schema and a factory for fresh defaults.
-// Loading and manifest generation use independent instances from that factory.
-type descriptor struct {
-	instanceName string
-	prefix       string
-	fields       []fieldSpec
-	defaults     func() any
-}
-
 // MakeLoader returns an empty [Loader]. opts configure the whole load: [WithEnv],
 // [AllowUnknown], [WithDiagnostics] and [WithDiagnosticHandler].
 // WithEngine selects a custom backend. A nil option is reported by [Loader.Load].
@@ -346,7 +337,9 @@ type Handle[T any] struct {
 	err    error
 }
 
-// Name returns the explicit registration name, without reading ENV or loading.
+// Name returns the resolved registration name: either the explicit name or the
+// name derived from EnvPrefix when registration omitted it. It reads no ENV and
+// does not start loading.
 // A nil or zero handle has no name.
 func (h *Handle[T]) Name() string {
 	if h == nil {
@@ -391,22 +384,6 @@ func (h *Handle[T]) Value() (T, error) {
 	}
 
 	return *h.value, nil
-}
-
-// makeDescriptor compiles T's schema and binds its defaults factory.
-// Defaults are not evaluated until the factory is called.
-func makeDescriptor[T any](name string, opts []ConfigOption) (descriptor, error) {
-	set, fields, err := prepareConfig[T](name, opts)
-	if err != nil {
-		return descriptor{instanceName: set.name, prefix: set.prefix}, err
-	}
-
-	return descriptor{
-		instanceName: set.name,
-		prefix:       set.prefix,
-		fields:       fields,
-		defaults:     makeDefaults[T],
-	}, nil
 }
 
 // load processes valid registrations and accumulates errors. Conflicts stop the
@@ -548,4 +525,18 @@ func errorText(err error) string {
 	}
 
 	return err.Error()
+}
+
+func setDefaults[T any](cfg *T) {
+	if d, isOK := any(cfg).(interface{ SetDefaults() }); isOK {
+		d.SetDefaults()
+	}
+}
+
+// makeDefaults creates a fresh configuration when loading or rendering defaults.
+func makeDefaults[T any]() any {
+	cfg := new(T)
+	setDefaults(cfg)
+
+	return cfg
 }

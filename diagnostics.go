@@ -73,7 +73,7 @@ type LoadReport struct {
 	Problems    []LoadProblem
 }
 
-// ConfigReport describes one registration, including its explicit name and Go type.
+// ConfigReport describes one registration, including its resolved name and Go type.
 type ConfigReport struct {
 	InstanceName string
 	Type         string

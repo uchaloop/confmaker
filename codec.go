@@ -11,6 +11,75 @@ import (
 	"time"
 )
 
+// renderer turns a field's default back into the text its variable would carry.
+type renderer func(reflect.Value) (string, error)
+
+// fieldCodec pairs the parser and renderer for the same ENV representation.
+type fieldCodec struct {
+	parse  parser
+	render renderer
+}
+
+// makeFieldCodec chooses how a field is read and rendered: envFormat:"json", or the
+// plain syntax with the field's separators.
+func makeFieldCodec(field reflect.StructField) (fieldCodec, error) {
+	format, isExplicit := field.Tag.Lookup("envFormat")
+	if isExplicit {
+		if format != "json" {
+			return fieldCodec{}, fmt.Errorf("unknown envFormat %q; supported format is json", format)
+		}
+
+		for _, tag := range []string{"envSeparator", "envKeyValSeparator"} {
+			if _, isPresent := field.Tag.Lookup(tag); isPresent {
+				return fieldCodec{}, fmt.Errorf("envFormat json cannot be combined with %s", tag)
+			}
+		}
+
+		parse, err := jsonParser(field.Type)
+
+		if err != nil {
+			return fieldCodec{}, err
+		}
+
+		return fieldCodec{parse: parse, render: renderJSON}, nil
+	}
+
+	// Lookup, not Get: an envSeparator written empty is an error, not the default.
+	separator, isSeparatorDeclared := field.Tag.Lookup("envSeparator")
+	if !isSeparatorDeclared {
+		separator = defaultSeparator
+	}
+
+	keyValSeparator, isKeyValSeparatorDeclared := field.Tag.Lookup("envKeyValSeparator")
+	if !isKeyValSeparatorDeclared {
+		keyValSeparator = defaultKeyValSeparator
+	}
+
+	// A separator on a field that is not split would be ignored in silence. A
+	// type with its own text form reads the whole value, so it is not split.
+	isSplit := !isTextForm(field.Type)
+	if isSeparatorDeclared && !(isSplit && (field.Type.Kind() == reflect.Slice || field.Type.Kind() == reflect.Map)) {
+		return fieldCodec{}, fmt.Errorf("envSeparator applies to a slice or map read in the plain syntax, not %s", field.Type)
+	}
+
+	if isKeyValSeparatorDeclared && !(isSplit && field.Type.Kind() == reflect.Map) {
+		return fieldCodec{}, fmt.Errorf("envKeyValSeparator applies to a map read in the plain syntax, not %s", field.Type)
+	}
+
+	parse, err := fieldParser(field.Type, separator, keyValSeparator)
+
+	if err != nil {
+		return fieldCodec{}, err
+	}
+
+	return fieldCodec{
+		parse: parse,
+		render: func(value reflect.Value) (string, error) {
+			return renderValue(value, separator, keyValSeparator)
+		},
+	}, nil
+}
+
 // defaultSeparator splits the elements of a slice and the entries of a map. The
 // envSeparator tag overrides it.
 const defaultSeparator = ","
@@ -216,12 +285,21 @@ func mapParser(t reflect.Type, separator, keyValSeparator string) (parser, error
 }
 
 func parseText(target reflect.Value, raw string) error {
+	// A present variable replaces the field, even when its decoder merges into
+	// the receiver. Keep defaults and their backing storage untouched on error.
+	next := reflect.New(target.Type())
 	// isTextForm established the method set, so the assertion holds. It is
 	// made on the reflect.Value itself rather than on what Interface returns,
 	// which is the same method set the parser was chosen from.
-	unmarshaler, _ := reflect.TypeAssert[encoding.TextUnmarshaler](target.Addr())
+	unmarshaler, _ := reflect.TypeAssert[encoding.TextUnmarshaler](next)
 
-	return unmarshaler.UnmarshalText([]byte(raw))
+	if err := unmarshaler.UnmarshalText([]byte(raw)); err != nil {
+		return err
+	}
+
+	target.Set(next.Elem())
+
+	return nil
 }
 
 func parseString(target reflect.Value, raw string) error {

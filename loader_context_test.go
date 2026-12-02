@@ -20,6 +20,7 @@ func TestLoadContextPreCanceled(t *testing.T) {
 		t.Fatalf("%v %d", err, calls)
 	}
 }
+
 func TestLoadContextWaiterCanceled(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	defer func() {
@@ -52,6 +53,7 @@ func TestLoadContextWaiterCanceled(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
 func TestLoadContextOwnerCanceled(t *testing.T) {
 	entered := make(chan struct{})
 	calls, callbacks := 0, 0
@@ -87,6 +89,7 @@ func (*cancelDefaults) SetDefaults() { stageCancel() }
 type cancelValidation struct{}
 
 func (*cancelValidation) Validate() error { stageCancel(); return nil }
+
 func TestLoadContextStageBoundaries(t *testing.T) {
 	for _, stage := range []string{"defaults", "engine", "validation"} {
 		t.Run(stage, func(t *testing.T) {
@@ -122,6 +125,7 @@ func TestLoadContextStageBoundaries(t *testing.T) {
 		})
 	}
 }
+
 func TestLoadContextPublishedResult(t *testing.T) {
 	l := MakeLoader(WithEngine(EngineFunc(func(context.Context, LoadRequest) error { return nil })))
 	l.Register[engineConfig]("x")
@@ -162,6 +166,7 @@ func TestLoadContextRetainsEarlierErrors(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
 func TestLoadContextBuiltinCanceledBeforeValidate(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -213,5 +218,61 @@ func TestLoadContextCancellationReportBoundaries(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type cancelText string
+
+func (v *cancelText) UnmarshalText(raw []byte) error {
+	*v = cancelText(raw)
+	stageCancel()
+	return nil
+}
+
+type cancelTextConfig struct {
+	Value cancelText `env:"VALUE"`
+}
+
+var errUnexpectedTextValidation = errors.New("Validate must not run after decoder cancellation")
+
+func (*cancelTextConfig) Validate() error {
+	return errUnexpectedTextValidation
+}
+
+func TestLoadContextCanceledDuringUnmarshalText(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	previousCancel := stageCancel
+	t.Cleanup(func() { stageCancel = previousCancel })
+	decodeCalls := 0
+	stageCancel = func() {
+		decodeCalls++
+		cancel()
+	}
+
+	loader := MakeLoader(WithEnv(map[string]string{
+		"APP_VALUE": "decoded",
+	}))
+	handle := loader.Register[cancelTextConfig]("app")
+
+	// A Validate call would add its sentinel error to the cancellation error.
+	err := loader.LoadContext(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("LoadContext error = %v, want context.Canceled", err)
+	}
+	if errors.Is(err, errUnexpectedTextValidation) {
+		t.Fatalf("Validate ran after decoder cancellation: %v", err)
+	}
+	if decodeCalls != 1 {
+		t.Fatalf("decoder calls = %d, want 1", decodeCalls)
+	}
+
+	cfg, err := handle.Value()
+	if !errors.Is(err, context.Canceled) || cfg != (cancelTextConfig{}) {
+		t.Fatalf("Value = %+v, %v; want zero config and context.Canceled", cfg, err)
+	}
+	if err := loader.Load(); !errors.Is(err, context.Canceled) || decodeCalls != 1 {
+		t.Fatalf("repeated Load = %v, decoder calls = %d; want cancellation without retry", err, decodeCalls)
 	}
 }

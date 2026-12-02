@@ -249,3 +249,28 @@ func TestLoaderManifestNilOption(t *testing.T) {
 		t.Fatalf("invalid options changed loader state: %+v, %v", result, err)
 	}
 }
+
+func TestManifestSchemaRunsNoUserCode(t *testing.T) {
+	l := MakeLoader()
+	l.Register[manifestPanicDefaults]("app")
+	r, err := l.Manifest()
+	if err != nil || len(r.Configs) != 1 || r.Configs[0].Variables[0].Default.State != DefaultNotEvaluated {
+		t.Fatalf("schema: %+v %v", r, err)
+	}
+}
+
+func TestManifestPanicDoesNotChangeLoad(t *testing.T) {
+	l := MakeLoader(WithDiagnostics())
+	l.Register[manifestPanicDefaults]("app")
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("panic swallowed")
+			}
+		}()
+		_, _ = l.Manifest(IncludeDefaults())
+	}()
+	if l.Report().State != LoadNotStarted {
+		t.Fatal(l.Report())
+	}
+}

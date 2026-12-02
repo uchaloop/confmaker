@@ -4,6 +4,37 @@ All notable changes to this module are documented in this file.
 
 Entries are grouped by version and change type, with the newest version first.
 
+## [2.2.1] - 2026-12-02
+
+### Changed
+
+- Clarified leaf-only sensitivity, manifest EnvPrefix callbacks and custom codec
+  requirements for default rendering.
+- Clarified that `Handle.Name` returns the resolved registration name, including
+  names derived from `EnvPrefix`, without starting loading.
+- Corrected the secret tag example and clarified resolved report names, pointers
+  to text collections and JSON null semantics for custom codecs.
+- Updated the describe guide to use `confx.App` and distinguish its default
+  evaluation policy from `Loader.Manifest`.
+- Updated the separate `examples/engines` module to `golang.org/x/text v0.41.0`
+  and `golang.org/x/sys v0.44.0`, resolving known vulnerability warnings in its
+  dependencies. The core module remains free of external dependencies.
+
+### Fixed
+
+- Corrected empty JSON input hints for collections implementing `UnmarshalText`
+  to request a JSON string instead of an array, object or null.
+- Corrected empty input hints for collections with `UnmarshalJSON` or
+  `UnmarshalJSONFrom` to defer to the custom decoder's input format.
+- Decoded present text values into fresh storage so they replace defaults,
+  consistently with pointer fields and other collection codecs.
+- Marked JSON defaults with encoder-only custom types as unrenderable instead of
+  publishing text that their decoder cannot read.
+- Marked JSON defaults with decoder-only custom types as unrenderable while
+  preserving ENV loading through `UnmarshalJSON` and `UnmarshalJSONFrom`.
+- Rejected non-reflexive custom JSON map keys, including nested NaN keys, during
+  loading and default rendering.
+
 ## [2.2.0] - 2026-11-17
 
 ### Added
@@ -18,7 +49,7 @@ Entries are grouped by version and change type, with the newest version first.
   method opts named registrations into composed prefixes; use WithPrefix to retain
   a legacy prefix. Custom engines still require explicit names.
 
-## [2.1.1]
+## [2.1.1] - 2026-11-04
 
 ### Changed
 
@@ -39,7 +70,7 @@ Entries are grouped by version and change type, with the newest version first.
 - Added `confcli.Describe` and `ManifestSource` for description and help handling
   with a private flag set, explicit manifest options and caller-owned process exit.
 
-## [2.0.0]
+## [2.0.0] - 2026-10-10
 
 ### Added
 
@@ -486,4 +517,4 @@ its only dependencies.
 
 [2.1.1]: https://github.com/uchaloop/confmaker/compare/v2.1.0...v2.1.1
 [2.2.0]: https://github.com/uchaloop/confmaker/compare/v2.1.1...v2.2.0
-[Unreleased]: https://github.com/uchaloop/confmaker/compare/v2.2.0...HEAD
+[2.2.1]: https://github.com/uchaloop/confmaker/compare/v2.2.0...HEAD

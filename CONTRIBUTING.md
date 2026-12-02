@@ -21,6 +21,40 @@ accepts an explicit set of variables, particularly for isolated tests; it does
 not introduce source discovery or merging. Uber Fx integration belongs in
 [confx](https://github.com/uchaloop/confx), while configuration rules remain here.
 
+## Source map
+
+The root package keeps configuration policy in one package. Files group related
+stages; they are not separate APIs or layers requiring additional abstractions.
+
+| File | Responsibility |
+| --- | --- |
+| [doc.go](doc.go) | Package overview and public usage contracts. |
+| [loader.go](loader.go) | Registration, handles, load lifecycle, default construction and publication. |
+| [options.go](options.go) | Loader settings, configuration names and ENV prefixes. |
+| [schema.go](schema.go) | Descriptors, field discovery, tags, supported types and sensitivity markers. |
+| [env.go](env.go) | ENV snapshots, field assignment and configuration validation callbacks. |
+| [codec.go](codec.go) | Plain and text codecs, field codec selection and default rendering. |
+| [json.go](json.go) | JSON codecs, shape hints and JSON-specific checks. |
+| [validation.go](validation.go) | Registration conflicts, unknown variables and typo suggestions. |
+| [manifest.go](manifest.go) | Manifest schema, inspection and default evaluation. |
+| [diagnostics.go](diagnostics.go) | Load reports and diagnostic publication. |
+| [error.go](error.go) | Error categories, wrapping and safe parse-error descriptions. |
+| [engine.go](engine.go) | Custom engine contract and execution. |
+
+Start with `doc.go`, then follow `loader.go` -> `schema.go` -> `env.go` ->
+`codec.go` / `json.go`. Read `manifest.go` and `diagnostics.go` for inspection
+and reporting, and `engine.go` for the optional custom engine path.
+
+Tests are grouped by behavior alongside these files. `codec_text_test.go`,
+`codec_render_test.go` and `json_render_test.go` cover custom codecs and rendering;
+`secret_test.go` covers sensitivity. Loader lifecycle, cancellation and manifest
+checks stay in separate test files. Shared manifest helpers live at the end of
+`manifest_test.go`; benchmarks and fuzz targets have their own files.
+
+`confcli` and `confexport` remain separate public packages. `integration/secret`
+and `examples/engines` are separate modules and require their own checks; the
+root `go test ./...` does not include them.
+
 ## Branches
 
 Start each change from an up-to-date `main` and open its pull request against

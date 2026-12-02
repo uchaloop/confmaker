@@ -37,12 +37,25 @@ var jsonFieldOptions = json.JoinOptions(
 				return fmt.Errorf("a text value must be a JSON string")
 			}
 
+			kind, index := dec.StackIndex(dec.StackDepth())
 			token, err := dec.ReadToken()
 			if err != nil {
 				return err
 			}
 
-			return unmarshaler.UnmarshalText([]byte(token.String()))
+			if err := unmarshaler.UnmarshalText([]byte(token.String())); err != nil {
+				return err
+			}
+
+			// Object names are map keys; values (including text NaNs) are not.
+			if kind == '{' && index%2 == 0 {
+				key := reflect.ValueOf(target).Elem()
+				if !key.Equal(key) {
+					return errors.New("a map key unequal to itself cannot be used in ENV")
+				}
+			}
+
+			return nil
 		}),
 		json.UnmarshalFromFunc[*time.Duration](func(dec *jsontext.Decoder, target *time.Duration) error {
 			// A bare number has no unit: 30000 could mean nanoseconds or
@@ -77,7 +90,25 @@ var jsonFieldOptions = json.JoinOptions(
 		json.MarshalToFunc[any](func(enc *jsontext.Encoder, source any) error {
 			value := reflect.ValueOf(source).Elem()
 			if !isJSONText(value.Type()) {
+				// Preserve paired codecs, but do not publish a default when only
+				// one direction has a custom representation.
+				switch source.(type) {
+				case json.Unmarshaler, json.UnmarshalerFrom:
+					switch source.(type) {
+					case json.Marshaler, json.MarshalerTo, encoding.TextMarshaler, encoding.TextAppender:
+						return errors.ErrUnsupported
+					default:
+						return fmt.Errorf("custom decoder for %s requires an encoder to render a JSON default", value.Type())
+					}
+				case json.Marshaler, json.MarshalerTo, encoding.TextMarshaler, encoding.TextAppender:
+					return fmt.Errorf("custom encoder for %s requires a decoder to render a JSON default", value.Type())
+				}
 				return errors.ErrUnsupported
+			}
+
+			kind, index := enc.StackIndex(enc.StackDepth())
+			if kind == '{' && index%2 == 0 && !value.Equal(value) {
+				return errors.New("a map key unequal to itself cannot be represented in ENV")
 			}
 
 			text, isOK, err := textOf(value)
@@ -128,6 +159,21 @@ func jsonParser(t reflect.Type) (parser, error) {
 // emptyJSONHint accepts only the shapes JSON adds something for and returns what
 // to write for an empty value of t. A scalar reads plainly without envFormat.
 func emptyJSONHint(t reflect.Type) (string, error) {
+	textType := t
+	if textType.Kind() == reflect.Pointer {
+		textType = textType.Elem()
+	}
+	switch textType.Kind() {
+	case reflect.Slice, reflect.Array, reflect.Map:
+		if isJSONText(textType) {
+			return "write a JSON string containing the text value", nil
+		}
+		decoderType := reflect.PointerTo(textType)
+		if decoderType.Implements(reflect.TypeFor[json.Unmarshaler]()) || decoderType.Implements(reflect.TypeFor[json.UnmarshalerFrom]()) {
+			return "write a JSON value accepted by the type's custom JSON decoder", nil
+		}
+	}
+
 	if t.Kind() == reflect.Pointer {
 		switch t.Elem().Kind() {
 		case reflect.Slice, reflect.Array, reflect.Map:
