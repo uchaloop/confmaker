@@ -1,6 +1,7 @@
 package confmaker
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -8,11 +9,9 @@ import (
 	"testing"
 	"time"
 
-	secret "github.com/uchaloop/confmaker/v2/internal/testsecret"
+	"github.com/uchaloop/secret/v2"
 )
 
-// widgetConfig is a stand-in for a library's typed config: an ordinary field, a
-// field without an env tag that keeps its zero value, and a required secret.
 type widgetConfig struct {
 	Endpoint string `env:"ENDPOINT"`
 	Label    string
@@ -28,7 +27,6 @@ func (c widgetConfig) Validate() error {
 	return nil
 }
 
-// loadWidget loads a widgetConfig under the instance name from env.
 func loadWidget(env map[string]string, name string, opts ...ConfigOption) (widgetConfig, error) {
 	loadOpts := []LoadOption{WithEnv(env)}
 	for _, opt := range opts {
@@ -74,8 +72,7 @@ func TestLoadLeavesUntaggedFieldsZero(t *testing.T) {
 		"ALPHA_LABEL":    "primary",
 	}
 
-	// ALPHA_LABEL is reported as unknown, which is the point: nothing reads it.
-	cfg, err := Load[widgetConfig]("alpha", AllowUnknown("ALPHA_LABEL"), WithEnv(env))
+	cfg, err := Load[widgetConfig]("alpha", WithEnv(env))
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -173,8 +170,6 @@ func TestRequiredSecretMustBeSet(t *testing.T) {
 		"ALPHA_ENDPOINT": "alpha:9000",
 	}
 
-	// ALPHA_TOKEN deliberately unset.
-
 	_, err := loadWidget(env, "alpha")
 	if err == nil {
 		t.Fatal("expected an error when the required secret is unset")
@@ -188,16 +183,12 @@ func TestValidateFailureFailsLoad(t *testing.T) {
 		"ALPHA_TOKEN": "s3cr3t",
 	}
 
-	// ALPHA_ENDPOINT deliberately unset, so Validate fails.
-
 	_, err := loadWidget(env, "alpha")
 	if err == nil {
 		t.Fatal("expected Validate to fail the build")
 	}
 }
 
-// ptrValidatedConfig declares Validate on a pointer receiver; build must still
-// call it (regression test for checking &cfg, not cfg).
 type ptrValidatedConfig struct {
 	Endpoint string `env:"ENDPOINT"`
 }
@@ -218,7 +209,6 @@ func TestPointerReceiverValidateRuns(t *testing.T) {
 	}
 }
 
-// validatedAfterEnv fails validation unless the environment was applied first.
 type validatedAfterEnv struct {
 	Endpoint string `env:"ENDPOINT"`
 }
@@ -257,7 +247,7 @@ func TestNestedStructPrefix(t *testing.T) {
 
 	got, err := Load[struct {
 		Host string     `env:"HOST"`
-		Pool poolConfig `envPrefix:"POOL_"`
+		Pool poolConfig `env:"prefix=POOL_"`
 	}]("confxservice", WithEnv(env))
 	if err != nil {
 		t.Fatalf("load: %v", err)
@@ -295,9 +285,6 @@ func TestSecretWithoutEnvTagStaysZero(t *testing.T) {
 	}
 }
 
-// defaultedConfig establishes its own defaults, so the three branches of the
-// rule are visible: unset leaves the default, set overrides it, and an empty
-// string field set empty becomes "".
 type defaultedConfig struct {
 	Host    string        `env:"HOST"`
 	Timeout time.Duration `env:"TIMEOUT"`
@@ -313,7 +300,6 @@ func (c *defaultedConfig) SetDefaults() {
 func TestSetDefaultsSurvivesAnUnsetVariable(t *testing.T) {
 	t.Parallel()
 
-	// Nothing is set at all.
 	cfg, err := Load[defaultedConfig]("confxapp", WithEnv(nil))
 	if err != nil {
 		t.Fatalf("fill: %v", err)
@@ -371,7 +357,7 @@ func TestNotEmptyRejectsAnEmptyVariable(t *testing.T) {
 	}
 
 	_, err := Load[struct {
-		Host string `env:"HOST,notEmpty"`
+		Host string `env:"HOST,nonempty"`
 	}]("confxapp", WithEnv(env))
 	if err == nil {
 		t.Fatal("an empty value passed notEmpty")
@@ -385,14 +371,13 @@ func TestRequiredIsAboutTheVariableNotTheValue(t *testing.T) {
 		Host string `env:"HOST,required"`
 	}
 
-	fields, err := compileSchema(reflect.TypeFor[config](), "CONFXAPP_")
+	fields, err := compileSchema(reflect.TypeFor[config](), "CONFXAPP_", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// A default does not satisfy required: the deployment still has to supply it.
 	cfg := config{Host: "seeded"}
-	if err := applyAndValidate(&cfg, fields, "confxapp", nil, nil, nil); err == nil {
+	if err := applyAndValidateContext(context.Background(), &cfg, fields, "confxapp", nil, nil, nil); err == nil {
 		t.Fatal("a seeded value satisfied required")
 	}
 }
@@ -464,7 +449,7 @@ func TestLoadPreservesValidationContextAndCause(t *testing.T) {
 }
 
 type loadConfigType struct {
-	Host string `env:"HOST,notEmpty"`
+	Host string `env:"HOST,nonempty"`
 	Port int    `env:"PORT"`
 }
 
@@ -492,29 +477,6 @@ func TestLoadUsesExplicitName(t *testing.T) {
 	}
 }
 
-func TestLoadChecksOnlyItsOwnPrefix(t *testing.T) {
-	t.Parallel()
-
-	env := map[string]string{
-		"CONFXLOAD_HOST":  "db",
-		"CONFXLOAD_PROT":  "typo",
-		"CONFXOTHER_HSOT": "another config's business",
-	}
-
-	_, err := Load[loadConfigType]("confxload", WithEnv(env))
-	if err == nil || !strings.Contains(err.Error(), `unknown configuration variable "CONFXLOAD_PROT" (did you mean "CONFXLOAD_PORT"?)`) {
-		t.Fatalf("the typo under the own prefix was missed: %v", err)
-	}
-
-	if strings.Contains(err.Error(), "CONFXOTHER_HSOT") {
-		t.Fatalf("a foreign prefix was checked: %v", err)
-	}
-
-	if _, err := Load[loadConfigType]("confxload", WithEnv(env), AllowUnknown("CONFXLOAD_PROT")); err != nil {
-		t.Fatalf("AllowUnknown was ignored: %v", err)
-	}
-}
-
 func TestLoadReportsEveryProblem(t *testing.T) {
 	t.Parallel()
 
@@ -536,7 +498,7 @@ func TestLoadRefusesNilAndInvalidRegistrations(t *testing.T) {
 		t.Fatalf("nil option: %v", err)
 	}
 
-	if _, err := Load[envConfig]("", WithEnv(nil)); err == nil || !strings.Contains(err.Error(), "an instance name is required") {
+	if _, err := Load[envConfig]("", WithEnv(nil)); err == nil || !strings.Contains(err.Error(), `required variable "HOST"`) {
 		t.Fatalf("missing name: %v", err)
 	}
 }

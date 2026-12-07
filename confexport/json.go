@@ -5,66 +5,63 @@ import (
 	json "encoding/json/v2"
 	"io"
 
-	c "github.com/uchaloop/confmaker/v2"
+	c "github.com/uchaloop/confmaker/v3"
 )
 
 type configManifestJSON struct {
 	InstanceName string         `json:"instanceName"`
-	Prefix       string         `json:"prefix"`
+	GoType       string         `json:"goType"`
 	Variables    []variableJSON `json:"variables"`
 }
 
 type variableJSON struct {
-	Name            string      `json:"name"`
-	Description     string      `json:"description"`
-	Type            string      `json:"type"`
-	Required        bool        `json:"required"`
-	NotEmpty        bool        `json:"notEmpty"`
-	Secret          bool        `json:"secret"`
-	Default         defaultJSON `json:"default"`
-	FieldPath       string      `json:"fieldPath"`
-	Format          string      `json:"format"`
-	Separator       string      `json:"separator,omitzero"`
-	KeyValSeparator string      `json:"keyValSeparator,omitzero"`
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
+	Type        string      `json:"type"`
+	Required    bool        `json:"required"`
+	NotEmpty    bool        `json:"notEmpty"`
+	Secret      bool        `json:"secret"`
+	Default     defaultJSON `json:"default"`
+	FieldPath   string      `json:"fieldPath"`
+	Format      string      `json:"format"`
 }
 
-// WriteJSON writes version 2 JSON from a prepared manifest. It preserves default
+// WriteJSON writes version 3 JSON from a prepared manifest. It preserves default
 // states and render problems without running user methods. Encoding failures
 // leave the writer untouched; writer errors may leave partial output.
-func WriteJSON(writer io.Writer, configs c.ManifestResult) error {
-	// Keep the one-use document envelope local to its writer.
+func WriteJSON(writer io.Writer, manifest c.ManifestResult) error {
 	document := struct {
 		Version  int                  `json:"version"`
 		Configs  []configManifestJSON `json:"configs"`
 		Problems []problemJSON        `json:"problems"`
 	}{
-		Version: 2,
-		Configs: make([]configManifestJSON, 0, len(configs.Configs)),
+		Version: 3,
+		Configs: make([]configManifestJSON, 0, len(manifest.Configs)),
 	}
 
-	for _, config := range configs.Configs {
+	for _, config := range manifest.Configs {
 		entry := configManifestJSON{
 			InstanceName: config.InstanceName,
-			Prefix:       config.Prefix,
+			GoType:       config.GoType,
 			Variables:    make([]variableJSON, 0, len(config.Variables)),
 		}
 
 		for _, variable := range config.Variables {
 			field := variableJSON{
-				Name:            variable.Name,
-				Description:     variable.Description,
-				Type:            variable.Type,
-				Required:        variable.Required,
-				NotEmpty:        variable.NotEmpty,
-				Secret:          variable.Secret,
-				Default:         defaultJSON{State: variable.Default.State},
-				FieldPath:       variable.FieldPath,
-				Format:          variable.Format,
-				Separator:       variable.Separator,
-				KeyValSeparator: variable.KeyValSeparator,
+				Name:        variable.Name,
+				Description: variable.Description,
+				Type:        variable.Type,
+				Required:    variable.Required,
+				NotEmpty:    variable.NotEmpty,
+				Secret:      variable.Secret,
+				Default:     defaultJSON{State: variable.Default.State},
+				FieldPath:   variable.FieldPath,
+				Format:      variable.Format,
 			}
 
-			if !variable.Secret && variable.Default.State == c.DefaultRendered {
+			if variable.Secret {
+				field.Default.State = c.DefaultRedacted
+			} else if variable.Default.State == c.DefaultRendered {
 				field.Default.Text = &variable.Default.Text
 			}
 
@@ -74,9 +71,10 @@ func WriteJSON(writer io.Writer, configs c.ManifestResult) error {
 		document.Configs = append(document.Configs, entry)
 	}
 
-	for _, p := range configs.Problems {
+	for _, p := range manifest.Problems {
 		document.Problems = append(document.Problems, problemJSON{
 			Kind:         p.Kind,
+			GoType:       p.GoType,
 			InstanceName: p.InstanceName,
 			VariableName: p.VariableName,
 			FieldPath:    p.FieldPath,
@@ -107,6 +105,7 @@ type defaultJSON struct {
 }
 
 type problemJSON struct {
+	GoType       string      `json:"goType"`
 	Kind         c.ErrorKind `json:"kind"`
 	InstanceName string      `json:"instanceName"`
 	VariableName string      `json:"variableName"`

@@ -2,26 +2,18 @@
 
 <p align="center"><img src="logo.png" alt="confmaker" width="240"></p>
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/uchaloop/confmaker/v2.svg)](https://pkg.go.dev/github.com/uchaloop/confmaker/v2) [![CI](https://github.com/uchaloop/confmaker/actions/workflows/ci.yml/badge.svg)](https://github.com/uchaloop/confmaker/actions/workflows/ci.yml) [![Coverage](https://codecov.io/gh/uchaloop/confmaker/branch/main/graph/badge.svg)](https://app.codecov.io/gh/uchaloop/confmaker) [![Release](https://img.shields.io/github/v/tag/uchaloop/confmaker?label=release)](https://github.com/uchaloop/confmaker/tags) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Go Reference](https://pkg.go.dev/badge/github.com/uchaloop/confmaker/v3.svg)](https://pkg.go.dev/github.com/uchaloop/confmaker/v3) [![CI](https://github.com/uchaloop/confmaker/actions/workflows/ci.yml/badge.svg)](https://github.com/uchaloop/confmaker/actions/workflows/ci.yml) [![Coverage](https://codecov.io/gh/uchaloop/confmaker/branch/main/graph/badge.svg)](https://app.codecov.io/gh/uchaloop/confmaker) [![Release](https://img.shields.io/github/v/tag/uchaloop/confmaker?label=release)](https://github.com/uchaloop/confmaker/tags) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Explicit, centralized configuration for Go applications.** Packages declare
-configuration types; the application loads and validates them before use.
-Use the built-in ENV engine or supply your own backend while keeping the same
-Loader, handles and diagnostics. Fx wiring is provided separately by
-[confx](https://github.com/uchaloop/confx).
+**Load typed Go configuration from environment variables.** Declare fields on ordinary structs, register them at startup and use the same schema to describe the ENV keys your application reads. The runtime package uses only the Go standard library.
 
-The core module has no external dependencies, including its unit tests.
-This README describes the current branch, including the fixes prepared for
-v2.2.1. For an installed release, use its tagged documentation.
-
-[Install](#installation) · [Quick start](#quick-start) · [Lifecycle](#how-it-works) · [ENV](#built-in-env-engine) · [Engines](#custom-engines) · [Diagnostics](#errors-and-diagnostics) · [Manifest](#manifest-and-exports) · [Reference](#reference)
+[Install](#installation) · [Quick start](#quick-start) · [Lifecycle](#how-it-works) · [Names and instances](#names-and-instances) · [Declarations](#env-declarations) · [Diagnostics](#errors-and-diagnostics) · [Manifest](#manifest-and-exports) · [Sensitive fields](#sensitive-fields) · [Testing](#testing) · [Reference](#reference)
 
 ## Installation
 
-Requires Go **1.27.0** or later.
+confmaker v3 requires Go **1.27.0** or later.
 
 ```sh
-go get github.com/uchaloop/confmaker/v2
+go get github.com/uchaloop/confmaker/v3
 ```
 
 ## Quick start
@@ -34,11 +26,11 @@ import (
 	"log"
 	"time"
 
-	"github.com/uchaloop/confmaker/v2"
+	"github.com/uchaloop/confmaker/v3"
 )
 
 type StoreConfig struct {
-	Host    string        `env:"HOST,notEmpty"`
+	Host    string        `env:"HOST,nonempty"`
 	Timeout time.Duration `env:"TIMEOUT"`
 }
 
@@ -66,24 +58,25 @@ func main() {
 
 Run with `STORE_HOST=db:5432 go run .`. The result is `db:5432 30s`.
 Configuration types need no confmaker import; defaults and validation are ordinary
-Go methods. Only methods on the root configuration run automatically.
+Go methods. The loader calls these two hooks on the root configuration. Fields
+can implement their own decoding methods.
 
 ## How it works
 
 For one configuration, use `Load[T]`. For several, create a `MakeLoader()`,
 register every configuration, call `Load()`, then read each handle's `Value()`.
 
-1. Check declarations and conflicts.
-2. Create fresh configurations and call root `SetDefaults()` methods.
-3. Fill configurations using the selected engine.
+1. Check all declarations and conflicts. Any error here stops the load before ENV lookup, `SetDefaults()`, field decoding or `Validate()`. A configured diagnostic handler still receives the failure report.
+2. Snapshot the declared ENV keys, then create fresh configurations and call root `SetDefaults()` methods.
+3. Decode each present value, checking for cancellation between fields.
 4. Run root `Validate()` after successful parsing of that configuration.
 5. Publish values only if the whole set succeeds.
 
 Loading is one-shot: subsequent calls return the same result. `Value()` never
 starts loading. A registration made after loading starts is rejected.
 
-The built-in engine takes one ENV snapshot for the load. Missing variables retain
-defaults; present values replace entire fields, including collections.
+Missing optional variables retain their defaults. Present values replace entire
+fields, including collections.
 `LoadContext` supports cooperative cancellation; see [Loader.LoadContext] for
 ownership and waiting rules. Configuration maps, slices and pointers are shared:
 treat loaded configurations as read-only.
@@ -117,188 +110,52 @@ fmt.Println(primaryConfig.Host, replicaConfig.Host)
 
 This fragment reuses `StoreConfig` from the quick start and runs inside a function
 returning an error. It reads `PRIMARY_HOST` and `READ_DB_HOST`.
-With the built-in engine, names use lowercase letters, digits, `_`, `-` and `.`,
-and start/end with a letter or digit. `read-replica` produces `READ_REPLICA_`.
-`WithPrefix` changes the prefix, not registration identity. Names, prefixes and
-full variable names must not conflict. `Handle.Name` and `Handle.BelongsTo`
-inspect identity without loading.
+Registration identity consists of the Go type and the original name. Different
+types may use the same name, including the empty name. An unnamed registration
+has no instance prefix by default. Named registrations accept lowercase ASCII letters,
+digits and interior `_`, `-` and `.`. The name `read-replica` produces
+`READ_REPLICA_`. Use `WithPrefix("EU_")` to replace the instance prefix or
+`WithPrefix("")` to disable it. The handle retains the original name.
 
-### Default type prefixes
+## ENV declarations
 
-A configuration may declare `func (StoreConfig) EnvPrefix() string { return "STORE_" }`.
-The built-in engine calls it on a fresh zero value before defaults. Value and
-pointer receivers are supported. The method must be deterministic, independent
-of environment/configuration values and safe for concurrent calls. Panics
-propagate; a failed callback adds no registration.
-
-| Registration | ENV prefix | Instance name |
-| --- | --- | --- |
-| `Register[StoreConfig]("")` | `STORE_` | `store` |
-| `Register[StoreConfig]("store")` | `STORE_` | `store` |
-| `Register[StoreConfig]("replica")` | `REPLICA_STORE_` | `replica` |
-| `Register[StoreConfig]("replica", WithPrefix("READ_"))` | `READ_` | `replica` |
-
-Only an exact normalized name-prefix match avoids duplication; there is no suffix
-matching. Explicit WithPrefix replaces the complete prefix, not the instance name.
-For a nonempty name it also bypasses EnvPrefix. An empty name still needs the type
-method to derive identity, even with WithPrefix. Prefixes must contain uppercase
-ASCII letters, digits or underscores and end in an underscore; inferred identities
-must also satisfy the instance-name rules above.
-
-The same rules apply to Load, LoadContext and the standalone Manifest function.
-Loader.Manifest reuses the resolved registration without calling EnvPrefix again.
-Types without this method keep explicit-name behavior; an empty name remains an
-error. Custom engines require explicit names and never invoke EnvPrefix.
-
-Adding EnvPrefix to an existing type changes its named-instance ENV keys. Existing
-users can retain an old prefix with WithPrefix; old and new keys are not read as
-fallbacks. Duplicate instances and prefixes remain errors.
-
-## Built-in ENV engine
-
-| Declaration | Meaning |
+| Field tag | Behavior |
 | --- | --- |
-| `env:"HOST"` | Missing ENV retains defaults |
-| `env:"HOST,required"` | ENV must contain the variable; defaults do not satisfy it |
-| `env:"HOST,notEmpty"` | ENV must contain nonempty text |
-| `env:"TOKEN,secret"` | Treat the whole field as sensitive |
-| `env:"-"` | Ignore the field and its children |
-| `envPrefix:"POOL_"` | Extend prefix for a nested config held by value |
-| `envDescription:"..."` | Description in manifest |
-| `envSeparator:";"` | Plain slice/map separator, default comma |
-| `envKeyValSeparator:"="` | Plain map key/value separator, default colon |
-| `envFormat:"json"` | One JSON value for a collection |
+| `env:"HOST"` | Read the resolved key. An absent optional variable retains its default. |
+| `env:"PORT,required"` | Require presence, then decode the raw text, including an empty string. |
+| `env:"HOST,nonempty"` | Require presence and nonempty raw text. |
+| `env:"TOKEN,secret"` | Mark the resolved key sensitive throughout this loader. |
+| `env:"USER,shared"` | Omit the instance prefix when the registration uses `WithSharedFields()`. |
+| `env:"prefix=POOL_,shared"` | Apply a nested prefix to a struct held by value. Sharing applies throughout the subtree. |
+| `env:"-"` | Skip the field and its subtree. |
+| `envDoc:"Service host"` | Supply a literal description on a declared leaf. |
 
-Only the root SetDefaults and Validate methods run. Apply defaults first, replace
-fields from present ENV, then Validate if parsing succeeded. Compose nested
-methods explicitly. A defaults factory can also be used outside confmaker.
-Defaults must be deterministic and free of side effects. `envDefault` is refused.
-Validate checks resulting values: JSON `[]` is nonempty text but an empty list.
+For example, a field tagged `env:"LIMIT"` inside `env:"prefix=POOL_,shared"`
+reads `REPLICA_POOL_LIMIT` for registration `replica`. With
+`WithSharedFields()`, it reads `POOL_LIMIT`. Each field reads exactly one
+key. Undeclared variables are ignored. Duplicate keys within a registration
+are errors, while separate registrations may consume the same key.
 
-Supported values include strings, bools, integers, floats, durations, custom
-encoding.TextUnmarshaler types, and one pointer level to a scalar/text type.
-Plain lists and maps support scalar/text values. JSON supports arrays, slices,
-maps and nested collections; ordinary structs are rejected at every depth.
-Text types use JSON strings and text methods, not their JSON methods.
-Pointer chains, pointers to ordinary collections and pointers inside collections
-are rejected. One pointer level to a named collection with a text codec is supported.
-No automatic traversal of custom text types' internal state is performed.
+After applying nested prefixes and the instance prefix selected by the shared
+field rules, confmaker checks the final ENV key against `^[A-Z_][A-Z0-9_]*$` at
+registration. For example, a root field tagged `env:"2FA_TOKEN"` in registration
+`app` resolves to `APP_2FA_TOKEN`. With `WithPrefix("")`, the final key is
+`2FA_TOKEN`, so registration fails because the key starts with a digit.
+Uppercase ASCII is confmaker's naming convention. For the POSIX environment
+variable naming rules, see [POSIX.1-2024, §8.1](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap08.html).
 
-Present ENV replaces the entire field, including collections. There is no merge.
-Custom text decoders receive a fresh zero value, not the field's defaults.
-Plain syntax has no quoting/escaping language; choose another separator or JSON.
-Duplicate map keys and padded plain key/value text are errors. JSON null clears
-ordinary maps/slices; null is invalid for nonnullable values. Text codecs require
-JSON strings; custom JSON decoders define their own input representation.
-Durations use text such as 30s, including JSON strings.
-Interfaces, complex, uintptr and byte collections without custom text forms are
-unsupported. Map keys must compare equal to themselves,
-including custom text keys in JSON; NaN keys are rejected.
+Scalars, durations and whole-field text decoders accept raw text. Supported arrays
+and slices use JSON arrays by default, and maps use JSON objects. For example, set
+`PORTS='[8080,9090]'` for a slice of integers. Ordinary fixed arrays require
+their exact length. For ordinary maps and slices, JSON `null` clears the
+field. A present collection replaces its default, including when empty.
+Custom text decoding takes precedence over custom JSON decoding. Supported
+collection types may implement their own JSON decoder.
 
-Unknown variables under registered prefixes are errors; unrelated ENV is ignored.
-AllowUnknown exempts specified prefixes. Required/notEmpty concern the supplied
-text, not the final Go value.
-
-## Custom engines
-
-Without options, confmaker uses the [built-in ENV engine](#built-in-env-engine).
-`WithEngine(engine)` selects a backend for every registration. It implements:
-
-```go
-type Engine interface {
-	Load(context.Context, LoadRequest) error
-}
-
-type LoadRequest struct {
-	Name   string
-	Target any
-}
-```
-
-`Target` is a non-nil pointer to a fresh configuration struct. Root `SetDefaults`
-runs before the backend and root `Validate` after successful filling. The backend
-owns tags, supported field types, sources and overwrite rules; its defaults may
-replace the initial values. It must not retain Target or modify it after returning.
-Names may be any nonempty unique strings with a custom engine. The built-in engine
-retains the stricter [name rules](#names-and-instances).
-
-`EngineFunc` wraps a function. This complete application example uses env/v11;
-install that dependency in the application, not in confmaker:
-
-```go
-package main
-
-import (
-	"context"
-	"fmt"
-	"log"
-	"maps"
-
-	env "github.com/caarlos0/env/v11"
-	"github.com/uchaloop/confmaker/v2"
-)
-
-func makeEnvEngine(vars, prefixes map[string]string) confmaker.Engine {
-	snapshot := maps.Clone(vars)
-	names := maps.Clone(prefixes)
-
-	return confmaker.EngineFunc(func(ctx context.Context, req confmaker.LoadRequest) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		prefix, ok := names[req.Name]
-		if !ok {
-			return fmt.Errorf("unknown registration %q", req.Name)
-		}
-
-		return env.ParseWithOptions(req.Target, env.Options{
-			Environment: maps.Clone(snapshot),
-			Prefix:      prefix,
-		})
-	})
-}
-
-func main() {
-	engine := makeEnvEngine(
-		map[string]string{"APP_PORT": "8080"},
-		map[string]string{"server": "APP_"},
-	)
-
-	cfg, err := confmaker.Load[struct {
-		Port int `env:"PORT,required"`
-	}]("server", confmaker.WithEngine(engine))
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	fmt.Println(cfg.Port)
-}
-```
-
-This example adopts env/v11 semantics; it does not interrupt a running parser or
-sanitize its errors. Errors from any backend may contain sensitive input. Report
-never includes error text, but returning or logging the original error is the
-backend/application's responsibility. No external engine dependency is included
-in confmaker.
-
-The engine receives sequential calls within one Loader. Sharing it across loaders
-requires safe concurrent use. The caller owns resources; Loader does not close
-them. A consistent source snapshot is the backend's responsibility. The built-in
-engine still takes one ENV snapshot per load.
-
-`LoaderOption` configures a loader. `WithEngine`, `WithDiagnostics` and `WithDiagnosticHandler` are general
-options. `WithEnv`, `AllowUnknown` and registration-level `WithPrefix` require the
-built-in engine: mixing them with a custom engine is an error, regardless of order.
-Nil (including typed nil) or repeated `WithEngine` is an error.
-
-### More adapters
-
-Runnable and tested adapters for **env/v11, Viper, koanf, YAML and TOML** are in
-[examples/engines](examples/engines/README.md). Each uses the backend's own tags
-and decoding rules. Viper demonstrates YAML with `mapstructure` tags; koanf shows
-TOML with layered sources. Their dependencies live in a separate examples module,
-not in confmaker's core. See the examples for differences and error-handling limits.
+The schema rejects plain `[]byte` fields. A named byte slice can define its
+JSON representation with `UnmarshalJSONFrom` or `UnmarshalJSON`. Collections of
+structs require the element type to implement `encoding.TextUnmarshaler`;
+a slice of ordinary structs is rejected during schema checks.
 
 ## Errors and diagnostics
 
@@ -315,8 +172,7 @@ err := loader.Load()
 report := loader.Report() // Available even when loading fails.
 ```
 
-Reports contain no values, defaults, error messages or panic payloads. The built-in
-engine provides field-level detail; custom engines provide configuration outcomes.
+Reports contain no values, defaults, error messages or panic payloads. Each registration reports its Go type, original name and field outcomes.
 Report snapshots are independent. See [Loader.Report] for states and [LoadReport]
 for fields. A successful field does not imply that the entire configuration passed.
 
@@ -327,9 +183,9 @@ See [WithDiagnosticHandler] for callback and concurrency guarantees.
 
 ## Manifest and exports
 
-`Manifest` describes the built-in schema without loading ENV. Add
+`loader.Manifest()` describes all registrations without reading ENV. Each v3 JSON entry identifies the Go type and original instance name. Variables include the final key, relative field path and input format (`text` or `json`). Add
 `IncludeDefaults()` to evaluate fresh defaults explicitly. It never uses loaded
-values. Custom engines return `ErrManifestUnsupported`.
+values. Use `Manifest[T](name, opts...)` for an isolated type. Select an entry from a loader manifest to preserve sensitivity shared with its other registrations.
 
 ### Prepare once, export in several formats
 
@@ -344,9 +200,11 @@ if err := confexport.WriteMarkdown(writer, document); err != nil {
 }
 ```
 
-Import `github.com/uchaloop/confmaker/v2/confexport`. Its `WriteJSON`,
+Import `github.com/uchaloop/confmaker/v3/confexport`. Its `WriteJSON`,
 `WriteMarkdown` and `WriteEnvExample` functions accept a prepared manifest and
 never load configuration or run user methods. The caller owns the writer and files.
+The ENV template emits an assignment for a shared key only when every reader
+has the same safe rendered default. Otherwise it emits a commented placeholder.
 Writer errors may leave partial output.
 
 Schema errors return no manifest. Default-render failures stay in
@@ -363,7 +221,7 @@ manifest generation does not execute decoders to verify it.
 
 ### Optional application flag
 
-Import `github.com/uchaloop/confmaker/v2/confcli` to add
+Import `github.com/uchaloop/confmaker/v3/confcli` to add
 `-describe=env|markdown|json` to your application:
 
 ```go
@@ -388,8 +246,7 @@ Register configurations before this fragment. `args` contains command-line
 arguments without the executable name, and `writer` is an `io.Writer`.
 `Describe` accepts a loader or another `ManifestSource`, such as `*confx.App`.
 With a loader, defaults are evaluated only with explicit `IncludeDefaults()`.
-Other sources control their own default policy: `confx.App` includes defaults
-unless configured with `WithManifestOptions()`.
+Other sources receive the supplied manifest options and control their own default policy.
 
 The helper uses a private flag set. `-help` prints usage and returns `true, nil`;
 unknown flags and positional arguments return errors. Handle errors before deciding
@@ -401,15 +258,23 @@ whether to continue startup. For applications with their own flags, use
 
 Use the secret tag or a type implementing `interface { IsSensitive() }`. The marker
 is inspected, never called; value and pointer receivers are recognized. Sensitive
-collection elements or keys make the whole field sensitive. No opt-out exists.
+collection elements, map keys or map values mark the entire final key secret for every registration in this loader. No opt-out exists.
 The marker applies to a leaf ENV value. A marker on a nested configuration struct
 does not propagate to its child fields; mark each sensitive leaf explicitly.
-The core does not depend on secret. `secret.Secret` implements the marker from
-`secret/v2 v2.2.0`; older versions require explicit secret tags.
+With `github.com/uchaloop/secret/v2` v2.2.0, declare a secret directly in the field type:
+
+```go
+type Config struct {
+	Password secret.Secret `env:"PASSWORD"`
+}
+```
+
+The manifest marks `PASSWORD` as secret and redacts its default. See the
+[runnable example](example_test.go).
 
 Tags only protect confmaker operations, not a returned ordinary string. Dedicated
 secret types protect later formatting separately. Validate errors remain the
-application's responsibility and must not contain secrets.
+application's responsibility. Keep secrets out of validation messages and all wrapped or joined causes.
 
 ## Testing
 
@@ -431,29 +296,18 @@ if cfg.Port != 8080 {
 }
 ```
 
-Core checks run independently of a workspace:
-
-```sh
-GOWORK=off go test -race ./...
-GOWORK=off go vet ./...
-```
-
-Compatibility with the real secret package is checked in a separate
-[integration module](integration/secret/README.md). The root test pattern does not
-include nested modules. See [CONTRIBUTING.md](CONTRIBUTING.md) for development rules.
-
 ## Reference
 
-- [Core API and runnable examples](https://pkg.go.dev/github.com/uchaloop/confmaker/v2)
-- [Manifest exporters](https://pkg.go.dev/github.com/uchaloop/confmaker/v2/confexport)
-- [Application describe flag](https://pkg.go.dev/github.com/uchaloop/confmaker/v2/confcli)
-- [Fx adapter](https://github.com/uchaloop/confx): use the latest version of confx
+- [Core API and runnable examples](https://pkg.go.dev/github.com/uchaloop/confmaker/v3)
+- [Manifest exporters](https://pkg.go.dev/github.com/uchaloop/confmaker/v3/confexport)
+- [Application describe flag](https://pkg.go.dev/github.com/uchaloop/confmaker/v3/confcli)
+- [Fx adapter](https://github.com/uchaloop/confx)
 - [Changelog](CHANGELOG.md), [contributing](CONTRIBUTING.md), [security policy](SECURITY.md)
 - [MIT license](LICENSE)
 
-[Loader.LoadContext]: https://pkg.go.dev/github.com/uchaloop/confmaker/v2#Loader.LoadContext
-[Loader.Report]: https://pkg.go.dev/github.com/uchaloop/confmaker/v2#Loader.Report
-[LoadReport]: https://pkg.go.dev/github.com/uchaloop/confmaker/v2#LoadReport
-[WithDiagnosticHandler]: https://pkg.go.dev/github.com/uchaloop/confmaker/v2#WithDiagnosticHandler
-[DefaultInfo]: https://pkg.go.dev/github.com/uchaloop/confmaker/v2#DefaultInfo
-[ManifestResult]: https://pkg.go.dev/github.com/uchaloop/confmaker/v2#ManifestResult
+[Loader.LoadContext]: https://pkg.go.dev/github.com/uchaloop/confmaker/v3#Loader.LoadContext
+[Loader.Report]: https://pkg.go.dev/github.com/uchaloop/confmaker/v3#Loader.Report
+[LoadReport]: https://pkg.go.dev/github.com/uchaloop/confmaker/v3#LoadReport
+[WithDiagnosticHandler]: https://pkg.go.dev/github.com/uchaloop/confmaker/v3#WithDiagnosticHandler
+[DefaultInfo]: https://pkg.go.dev/github.com/uchaloop/confmaker/v3#DefaultInfo
+[ManifestResult]: https://pkg.go.dev/github.com/uchaloop/confmaker/v3#ManifestResult

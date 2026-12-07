@@ -1,24 +1,9 @@
 # Secret integration tests
 
-This separate module tests confmaker against the real `secret/v2` package.
-Core unit tests use a minimal structural marker fixture and need no external modules.
-The relative core replacement deliberately tests this checkout.
+This package tests confmaker against `github.com/uchaloop/secret/v2`.
+It checks loading into `secret.Secret` and `*secret.Secret`, redaction in all three
+manifest exports, and value-free diagnostics. When a secret and an ordinary field
+read the same ENV key, the tests verify redaction and the parse error chain in
+both registration orders.
 
-With published secret v2.2.0, run from this directory:
-
-```sh
-GOWORK=off go mod tidy
-GOWORK=off go test -race ./...
-GOWORK=off go vet ./...
-```
-
-Before publication, add this directory and the sibling secret checkout to a local
-`go.work`. From GolandProjects, run:
-
-```sh
-go test -race ./confmaker/... ./confmaker/integration/secret/... ./confx/... ./secret/...
-```
-
-The root `go test ./...` does not enter this module. CI runs it separately.
-The workspace is local only; published-version checksums must be generated after
-secret v2.2.0 is published.
+Run `go test -race ./...` from the repository root to include these tests.

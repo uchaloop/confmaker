@@ -14,7 +14,7 @@ import (
 func TestJSONRejectsNonReflexiveKeys(t *testing.T) {
 	for _, raw := range []string{`[{"NaN":1}]`, `[{"1":2,"NaN":3}]`} {
 		_, err := Load[struct {
-			Values []map[floatStructKey]int `env:"VALUES" envFormat:"json"`
+			Values []map[floatStructKey]int `env:"VALUES"`
 		}]("app", WithEnv(map[string]string{"APP_VALUES": raw}))
 		p := ConfigErrors(err)
 		var semantic *json.SemanticError
@@ -26,7 +26,7 @@ func TestJSONRejectsNonReflexiveKeys(t *testing.T) {
 
 func TestJSONTextNaNValuesRemainSupported(t *testing.T) {
 	type config struct {
-		Values map[floatStructKey]floatStructKey `env:"VALUES" envFormat:"json"`
+		Values map[floatStructKey]floatStructKey `env:"VALUES"`
 	}
 	cfg, err := Load[config]("app", WithEnv(map[string]string{"APP_VALUES": `{"1":"NaN","2":"3"}`}))
 	if err != nil || !math.IsNaN(cfg.Values[floatStructKey{Number: 1}].Number) || cfg.Values[floatStructKey{Number: 2}].Number != 3 {
@@ -38,7 +38,7 @@ func TestJSONTextNaNValuesRemainSupported(t *testing.T) {
 	}
 
 	_, err = Load[struct {
-		Values map[floatStructKey]int `env:"VALUES,secret" envFormat:"json"`
+		Values map[floatStructKey]int `env:"VALUES,secret"`
 	}]("app", WithEnv(map[string]string{"APP_VALUES": `{"NaN":1}`}))
 	if err == nil || strings.Contains(err.Error(), "NaN") {
 		t.Fatalf("secret key parse error: %v", err)
@@ -139,30 +139,18 @@ func TestJSONTextCollectionEmptyHint(t *testing.T) {
 
 func checkJSONTextHint[T any](t *testing.T, want T) {
 	t.Helper()
-	for _, raw := range []string{"", " \t\n"} {
-		_, err := loadJSONValue[T](raw)
-		if err == nil || !strings.Contains(err.Error(), "JSON string") {
-			t.Fatalf("expected a JSON string hint, got %v", err)
-		}
-		for _, misleading := range []string{"write []", "write {}", "write null", "or null"} {
-			if strings.Contains(err.Error(), misleading) {
-				t.Fatalf("hint recommends an incompatible representation: %v", err)
-			}
-		}
-	}
-
-	got, err := loadJSONValue[T](`"value"`)
+	got, err := loadJSONValue[T]("value")
 	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("JSON string did not load: got %v, error %v", got, err)
+		t.Fatalf("text did not load: got %v, error %v", got, err)
 	}
 }
 
 type jsonCollectionConfig struct {
-	Headers map[string]string        `env:"HEADERS" envFormat:"json"`
-	Ports   []int                    `env:"PORTS" envFormat:"json"`
-	Delays  map[string]time.Duration `env:"DELAYS" envFormat:"json"`
-	Groups  map[string][]string      `env:"GROUPS" envFormat:"json"`
-	Times   []time.Time              `env:"TIMES" envFormat:"json"`
+	Headers map[string]string        `env:"HEADERS"`
+	Ports   []int                    `env:"PORTS"`
+	Delays  map[string]time.Duration `env:"DELAYS"`
+	Groups  map[string][]string      `env:"GROUPS"`
+	Times   []time.Time              `env:"TIMES"`
 }
 
 func (c *jsonCollectionConfig) SetDefaults() {
@@ -173,7 +161,7 @@ func (c *jsonCollectionConfig) SetDefaults() {
 
 func loadJSONValue[T any](raw string) (T, error) {
 	cfg, err := Load[struct {
-		Value T `env:"VALUE" envFormat:"json"`
+		Value T `env:"VALUE"`
 	}]("app", WithEnv(map[string]string{"APP_VALUE": raw}))
 	if err != nil {
 		var zero T
@@ -264,7 +252,7 @@ func rejectJSONType[T any](t *testing.T) {
 
 	loader := MakeLoader(WithEnv(nil))
 	loader.Register[struct {
-		Value T `env:"VALUE" envFormat:"json"`
+		Value T `env:"VALUE"`
 	}]("app")
 	_, manifestErr := loaderManifestForTest(loader)
 
@@ -302,7 +290,7 @@ func TestJSONRejectsStructsAndUnsupportedTypes(t *testing.T) {
 	rejectJSONType[[2]byte](t)
 	rejectJSONType[[]chan int](t)
 	rejectJSONType[map[float64]string](t)
-	rejectJSONType[string](t)
+
 }
 
 func TestJSONCustomTextAndManifestRoundTrip(t *testing.T) {
@@ -332,29 +320,6 @@ func TestJSONCustomTextAndManifestRoundTrip(t *testing.T) {
 	expected.SetDefaults()
 	if !reflect.DeepEqual(cfg, expected) {
 		t.Fatal(cfg)
-	}
-}
-
-func TestJSONFormatTagRestrictions(t *testing.T) {
-	problems := []error{
-		bindError[struct {
-			Value []int `env:"VALUE" envFormat:"json" envSeparator:";"`
-		}](t),
-		bindError[struct {
-			Value map[string]int `env:"VALUE" envFormat:"json" envKeyValSeparator:"="`
-		}](t),
-		bindError[struct {
-			Value []int `env:"VALUE" envFormat:"yaml"`
-		}](t),
-		bindError[struct {
-			Value []int `envFormat:"json"`
-		}](t),
-	}
-
-	for _, err := range problems {
-		if ConfigErrors(err)[0].Kind != ErrorDeclaration {
-			t.Fatal(err)
-		}
 	}
 }
 
@@ -396,9 +361,9 @@ func (*jsonDualText) UnmarshalJSON([]byte) error { panic("JSON method must not r
 func (*jsonDualText) MarshalJSON() ([]byte, error) { panic("JSON method must not run") }
 
 type jsonTextDefaults struct {
-	Values []jsonDualText                `env:"VALUES" envFormat:"json"`
-	Keys   map[jsonDualText]jsonDualText `env:"KEYS" envFormat:"json"`
-	Times  []time.Time                   `env:"TIMES" envFormat:"json"`
+	Values []jsonDualText                `env:"VALUES"`
+	Keys   map[jsonDualText]jsonDualText `env:"KEYS"`
+	Times  []time.Time                   `env:"TIMES"`
 }
 
 func (c *jsonTextDefaults) SetDefaults() {
@@ -449,7 +414,7 @@ func (v *jsonReadOnlyText) UnmarshalText(raw []byte) error {
 }
 
 type jsonReadOnlyDefaults struct {
-	Values []jsonReadOnlyText `env:"VALUES" envFormat:"json"`
+	Values []jsonReadOnlyText `env:"VALUES"`
 }
 
 func (c *jsonReadOnlyDefaults) SetDefaults() {
@@ -464,5 +429,57 @@ func TestJSONTextDefaultRequiresMarshaler(t *testing.T) {
 	r, err := Manifest[jsonReadOnlyDefaults]("app", IncludeDefaults())
 	if err != nil || len(r.Problems) != 1 || r.Problems[0].VariableName != "APP_VALUES" || r.Configs[0].Variables[0].Default.State != DefaultUnrenderable {
 		t.Fatalf("%+v %v", r, err)
+	}
+}
+
+type streamDigest []byte
+
+func (d *streamDigest) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	value, err := dec.ReadValue()
+	if err == nil {
+		*d = append((*d)[:0], value...)
+	}
+	return err
+}
+func (*streamDigest) UnmarshalJSON([]byte) error { panic("streaming decoder takes precedence") }
+
+func TestCustomJSONCollectionMethods(t *testing.T) {
+	for _, raw := range []string{`"deadbeef"`, "null", "[1,2]"} {
+		d, err := loadJSONValue[streamDigest](raw)
+		if err != nil || string(d) != raw {
+			t.Fatalf("%s: %q, %v", raw, d, err)
+		}
+		ds, err := loadJSONValue[[]streamDigest]("[" + raw + "]")
+		if err != nil || len(ds) != 1 || string(ds[0]) != raw {
+			t.Fatalf("element %s: %v %v", raw, ds, err)
+		}
+		m, err := loadJSONValue[map[string]streamDigest](`{"k":` + raw + "}")
+		if err != nil || string(m["k"]) != raw {
+			t.Fatal(m, err)
+		}
+	}
+	vals, err := loadJSONValue[[]hintDualSlice](`["hello"]`)
+	if err != nil || !reflect.DeepEqual(vals, []hintDualSlice{{"hello"}}) {
+		t.Fatal(vals, err)
+	}
+	if _, err := loadJSONValue[[]hintDualSlice]("[null]"); err == nil {
+		t.Fatal("text element accepted null")
+	}
+	d, err := loadJSONValue[hintDualSlice]("null")
+	if err != nil || !reflect.DeepEqual(d, hintDualSlice{"null"}) {
+		t.Fatal(d, err)
+	}
+}
+func TestOrdinaryArrayLength(t *testing.T) {
+	for _, raw := range []string{"null", "[]", "[1]", "[1,2,3]"} {
+		if _, err := loadJSONValue[[2]int](raw); err == nil {
+			t.Fatalf("array accepted %s", raw)
+		}
+		if _, err := loadJSONValue[[][2]int]("[" + raw + "]"); err == nil {
+			t.Fatalf("nested array accepted %s", raw)
+		}
+	}
+	if _, err := loadJSONValue[[0]int]("[]"); err != nil {
+		t.Fatal(err)
 	}
 }

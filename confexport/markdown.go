@@ -5,24 +5,46 @@ import (
 	"io"
 	"strings"
 
-	c "github.com/uchaloop/confmaker/v2"
+	c "github.com/uchaloop/confmaker/v3"
 )
 
 // WriteMarkdown writes a prepared manifest as escaped Markdown tables.
 // Unrenderable defaults are marked; no user methods or ENV reads occur.
 // Writer errors may leave partial output.
-func WriteMarkdown(writer io.Writer, configs c.ManifestResult) error {
+func WriteMarkdown(writer io.Writer, manifest c.ManifestResult) error {
 	var output strings.Builder
 	output.WriteString("# Configuration manifest\n")
-	for _, config := range configs.Configs {
-		fmt.Fprintf(
-			&output,
-			"\n## %s\n\nPrefix: %s\n\n",
-			escapeManifestMarkdownText(config.InstanceName),
-			manifestMarkdownCode(config.Prefix),
-		)
-		output.WriteString("| ENV | Type | Requirement | Secret | Default | Description |\n")
-		output.WriteString("| --- | --- | --- | --- | --- | --- |\n")
+	shortTypes := make(map[string]string)
+	for _, config := range manifest.Configs {
+		short := shortType(config)
+		if previous, ok := shortTypes[short]; ok && previous != config.GoType {
+			shortTypes[short] = ""
+		} else {
+			shortTypes[short] = config.GoType
+		}
+	}
+	for _, config := range manifest.Configs {
+		title := shortType(config)
+		isAnonymous := strings.HasPrefix(config.GoType, "struct {") || config.GoType == "struct{}"
+		if isAnonymous {
+			title = "struct"
+		} else if shortTypes[title] == "" {
+			title = config.GoType
+		}
+		fmt.Fprintf(&output, "\n## %s", manifestMarkdownCode(title))
+		if config.InstanceName != "" {
+			fmt.Fprintf(&output, " (%s)", manifestMarkdownCode(config.InstanceName))
+		}
+		output.WriteString("\n\n")
+		if isAnonymous {
+			fence := "```"
+			for strings.Contains(config.GoType, fence) {
+				fence += "`"
+			}
+			fmt.Fprintf(&output, "%sgo\n%s\n%s\n\n", fence, config.GoType, fence)
+		}
+		output.WriteString("| ENV | Field | Type | Requirement | Secret | Default | Description |\n")
+		output.WriteString("| --- | --- | --- | --- | --- | --- | --- |\n")
 		for _, variable := range config.Variables {
 			requirement := "Optional"
 			if variable.NotEmpty {
@@ -36,7 +58,7 @@ func WriteMarkdown(writer io.Writer, configs c.ManifestResult) error {
 				secret = "Yes"
 			}
 
-			defaultText := "-"
+			defaultText := "—"
 			if variable.Default.State == c.DefaultUnrenderable {
 				defaultText = "Cannot render"
 			}
@@ -46,8 +68,9 @@ func WriteMarkdown(writer io.Writer, configs c.ManifestResult) error {
 
 			fmt.Fprintf(
 				&output,
-				"| %s | %s | %s | %s | %s | %s |\n",
+				"| %s | %s | %s | %s | %s | %s | %s |\n",
 				manifestMarkdownCode(variable.Name),
+				manifestMarkdownCode(variable.FieldPath),
 				manifestMarkdownCode(variable.Type),
 				requirement,
 				secret,
@@ -69,7 +92,6 @@ func WriteMarkdown(writer io.Writer, configs c.ManifestResult) error {
 	return nil
 }
 
-// escapeManifestMarkdownText keeps user text literal inside headings and table cells.
 func escapeManifestMarkdownText(value string) string {
 	value = strings.ReplaceAll(value, "\r\n", "\n")
 	value = strings.ReplaceAll(value, "\r", "\n")
@@ -90,8 +112,6 @@ func escapeManifestMarkdownText(value string) string {
 	return output.String()
 }
 
-// manifestMarkdownCode renders identifiers and types as readable inline code.
-// Unusual text falls back to escaped prose so it cannot break a table or span.
 func manifestMarkdownCode(value string) string {
 	for _, char := range value {
 		if char < 32 || char == 127 || char == '`' || char == '|' {
@@ -104,4 +124,13 @@ func manifestMarkdownCode(value string) string {
 	}
 
 	return "`" + value + "`"
+}
+
+func shortType(config c.ConfigManifest) string {
+	if config.ShortGoType != "" {
+		return config.ShortGoType
+	}
+	full := config.GoType
+	base, _, _ := strings.Cut(full, "[")
+	return full[strings.LastIndexByte(base, '/')+1:]
 }

@@ -4,6 +4,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/uchaloop/secret/v2"
 )
 
 type envConfig struct {
@@ -12,7 +14,6 @@ type envConfig struct {
 }
 
 func TestWithEnvIsTheWholeEnvironment(t *testing.T) {
-	// The process sets a value the map does not: it must not be read.
 	t.Setenv("CONFXENV_PORT", "9999")
 
 	cfg, err := Load[envConfig]("confxenv", WithEnv(map[string]string{"CONFXENV_HOST": "db"}))
@@ -58,7 +59,6 @@ func TestWithEnvGivenTwiceIsReported(t *testing.T) {
 	}
 }
 
-// snapshotConfig changes the process environment while it is being loaded.
 type snapshotConfig struct {
 	Host string `env:"HOST"`
 }
@@ -92,5 +92,62 @@ func TestProcessEnvironmentPreservesEqualsInValues(t *testing.T) {
 
 	if loaded.Value != "a=b" {
 		t.Fatalf("value = %q, want a=b", loaded.Value)
+	}
+}
+
+type declaredKeysConfig struct {
+	Host string        `env:"HOST"`
+	Port int           `env:"PORT"`
+	Pass secret.Secret `env:"PASSWORD,required"`
+}
+
+func (c *declaredKeysConfig) SetDefaults() {
+	c.Port = 5432
+}
+
+func loadDeclaredKeys(env map[string]string) error {
+	_, err := Load[declaredKeysConfig]("confxservice", WithEnv(env))
+	return err
+}
+
+func TestCheckAcceptsDeclaredVariables(t *testing.T) {
+	t.Parallel()
+
+	env := map[string]string{
+		"CONFXSERVICE_HOST":     "db:5432",
+		"CONFXSERVICE_PASSWORD": "s3cr3t",
+	}
+
+	if err := loadDeclaredKeys(env); err != nil {
+		t.Fatalf("declared variables rejected: %v", err)
+	}
+}
+
+func TestIgnoreUndeclaredKeys(t *testing.T) {
+	if err := loadDeclaredKeys(map[string]string{"CONFXSERVICE_PASSWORD": "ok", "CONFXSERVICE_PROT": "bad"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSharedFieldRegistrations(t *testing.T) {
+	type cfg struct {
+		User string `env:"USER,shared"`
+		Host string `env:"HOST,required"`
+	}
+	type logCfg struct {
+		User string `env:"USER"`
+	}
+	l := MakeLoader(WithEnv(map[string]string{"USER": "u", "PRIMARY_HOST": "a", "CUSTOM_HOST": "b", "HOST": "fallback"}))
+	a := l.Register[cfg]("primary", WithSharedFields())
+	b := l.Register[cfg]("replica", WithPrefix("CUSTOM_"), WithSharedFields())
+	c := l.Register[logCfg]("primary", WithPrefix(""))
+	if err := l.Load(); err != nil {
+		t.Fatal(err)
+	}
+	av, _ := a.Value()
+	bv, _ := b.Value()
+	cv, _ := c.Value()
+	if av.Host != "a" || bv.Host != "b" || av.User != "u" || bv.User != "u" || cv.User != "u" {
+		t.Fatal(av, bv, cv)
 	}
 }

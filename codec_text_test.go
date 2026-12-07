@@ -45,9 +45,6 @@ func TestTextFieldsReplaceDefaults(t *testing.T) {
 	}
 }
 
-// money stands in for the library types a config reaches for - a decimal, a
-// nullable, a timestamp: a struct that decodes itself through a pointer-receiver
-// UnmarshalText and renders itself through a value-receiver MarshalText.
 type money struct{ cents int64 }
 
 func (m *money) UnmarshalText(text []byte) error {
@@ -101,7 +98,6 @@ func TestCustomTypeParsesThroughItsOwnTextForm(t *testing.T) {
 func TestCustomTypeKeepsItsDefaultAndRendersIt(t *testing.T) {
 	t.Parallel()
 
-	// Nothing is set, so SetDefaults stands.
 	cfg, err := Load[moneyConfig]("app", WithEnv(nil))
 	if err != nil {
 		t.Fatalf("fill: %v", err)
@@ -151,8 +147,8 @@ func TestCustomTypeInCollections(t *testing.T) {
 	t.Parallel()
 
 	env := map[string]string{
-		"APP_PRICES": "1,2,3",
-		"APP_TIERS":  "basic:100,pro:900",
+		"APP_PRICES": `["1","2","3"]`,
+		"APP_TIERS":  `{"basic":"100","pro":"900"}`,
 	}
 
 	cfg, err := Load[struct {
@@ -172,9 +168,6 @@ func TestCustomTypeInCollections(t *testing.T) {
 	}
 }
 
-// TestUntaggedFieldHoldingAStructIsNotConfiguration guards the distinction the
-// nesting rule rests on: a field that merely reaches a struct is skipped like
-// any other untagged field, and only a nested config is refused.
 func TestUntaggedFieldHoldingAStructIsNotConfiguration(t *testing.T) {
 	got := names(manifested[struct {
 		Host   string `env:"HOST"`

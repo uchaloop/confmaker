@@ -4,6 +4,32 @@ All notable changes to this module are documented in this file.
 
 Entries are grouped by version and change type, with the newest version first.
 
+## [3.0.0] - 2026-12-07
+
+### Changed
+
+- **Breaking:** Moved imports to `github.com/uchaloop/confmaker/v3`. Declare
+  leaves with `env:"NAME"`, nested prefixes with `env:"prefix=DB_"` and
+  descriptions with `envDoc`. Replace `notEmpty` with `nonempty`.
+- **Breaking:** Changed collection input to JSON. Remove delimiter tags and
+  explicit JSON flags. Whole-field text decoders still receive raw ENV text.
+- **Breaking:** Identified registrations by Go type and supplied name. An empty
+  name has no instance prefix by default. Use `WithSharedFields()` to omit an
+  instance prefix for designated fields.
+- **Breaking:** Changed manifest JSON to version 3. Each variable includes its
+  resolved ENV key, field path and input format. Select entries from
+  `loader.Manifest()` to preserve loader-wide redaction.
+
+### Removed
+
+- **Breaking:** Removed custom engines, type prefix callbacks, unknown-variable
+  checks, handle-level manifest generation and diagnostic detail levels.
+
+### Security
+
+- Applied secret redaction to every reader of the same final key in a loader,
+  including sensitivity declared within nested collections.
+
 ## [2.2.1] - 2026-12-02
 
 ### Changed
@@ -517,4 +543,5 @@ its only dependencies.
 
 [2.1.1]: https://github.com/uchaloop/confmaker/compare/v2.1.0...v2.1.1
 [2.2.0]: https://github.com/uchaloop/confmaker/compare/v2.1.1...v2.2.0
-[2.2.1]: https://github.com/uchaloop/confmaker/compare/v2.2.0...HEAD
+[3.0.0]: https://github.com/uchaloop/confmaker/compare/v2.2.1...v3.0.0
+[2.2.1]: https://github.com/uchaloop/confmaker/compare/v2.2.0...v2.2.1

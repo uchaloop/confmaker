@@ -4,13 +4,27 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 )
 
+type contextConfig struct{ Port int }
+
+var contextHook func() error
+
+func (*contextConfig) Validate() error {
+	if contextHook != nil {
+		return contextHook()
+	}
+	return nil
+}
+
 func TestLoadContextPreCanceled(t *testing.T) {
 	calls := 0
-	l := MakeLoader(WithEngine(EngineFunc(func(context.Context, LoadRequest) error { calls++; return nil })))
-	l.Register[engineConfig]("x")
+	contextHook = func() error { calls++; return nil }
+	defer func() { contextHook = nil }()
+	l := MakeLoader()
+	l.Register[contextConfig]("x")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := l.LoadContext(ctx); !errors.Is(err, context.Canceled) || calls != 0 {
@@ -30,8 +44,10 @@ func TestLoadContextWaiterCanceled(t *testing.T) {
 			close(release)
 		}
 	}()
-	l := MakeLoader(WithEngine(EngineFunc(func(context.Context, LoadRequest) error { close(entered); <-release; return nil })))
-	h := l.Register[engineConfig]("x")
+	contextHook = func() error { close(entered); <-release; return nil }
+	defer func() { contextHook = nil }()
+	l := MakeLoader()
+	h := l.Register[contextConfig]("x")
 	result := make(chan error, 1)
 	go func() { result <- l.Load() }()
 	<-entered
@@ -57,14 +73,16 @@ func TestLoadContextWaiterCanceled(t *testing.T) {
 func TestLoadContextOwnerCanceled(t *testing.T) {
 	entered := make(chan struct{})
 	calls, callbacks := 0, 0
-	l := MakeLoader(WithEngine(EngineFunc(func(ctx context.Context, _ LoadRequest) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	contextHook = func() error {
 		calls++
 		close(entered)
 		<-ctx.Done()
 		return ctx.Err()
-	})), WithDiagnosticHandler(func(LoadReport) { callbacks++ }))
-	h := l.Register[engineConfig]("x")
-	ctx, cancel := context.WithCancel(context.Background())
+	}
+	defer func() { contextHook = nil }()
+	l := MakeLoader(WithDiagnosticHandler(func(LoadReport) { callbacks++ }))
+	h := l.Register[contextConfig]("x")
 	result := make(chan error, 1)
 	go func() { result <- l.LoadContext(ctx) }()
 	<-entered
@@ -90,45 +108,9 @@ type cancelValidation struct{}
 
 func (*cancelValidation) Validate() error { stageCancel(); return nil }
 
-func TestLoadContextStageBoundaries(t *testing.T) {
-	for _, stage := range []string{"defaults", "engine", "validation"} {
-		t.Run(stage, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			stageCancel = cancel
-			calls := 0
-			l := MakeLoader(WithEngine(EngineFunc(func(context.Context, LoadRequest) error {
-				calls++
-				if stage == "engine" {
-					cancel()
-				}
-				return nil
-			})))
-			switch stage {
-			case "defaults":
-				l.Register[cancelDefaults]("a")
-			case "validation":
-				l.Register[cancelValidation]("a")
-			default:
-				l.Register[engineConfig]("a")
-			}
-			h := l.Register[engineConfig]("b")
-			if err := l.LoadContext(ctx); !errors.Is(err, context.Canceled) {
-				t.Fatal(err)
-			}
-			if _, err := h.Value(); !errors.Is(err, context.Canceled) {
-				t.Fatal(err)
-			}
-			if stage == "defaults" && calls != 0 || stage != "defaults" && calls != 1 {
-				t.Fatal(calls)
-			}
-		})
-	}
-}
-
 func TestLoadContextPublishedResult(t *testing.T) {
-	l := MakeLoader(WithEngine(EngineFunc(func(context.Context, LoadRequest) error { return nil })))
-	l.Register[engineConfig]("x")
+	l := MakeLoader()
+	l.Register[contextConfig]("x")
 	if err := l.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +119,7 @@ func TestLoadContextPublishedResult(t *testing.T) {
 	if err := l.LoadContext(ctx); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := LoadContext[engineConfig](ctx, "x")
+	cfg, err := LoadContext[contextConfig](ctx, "x")
 	if !errors.Is(err, context.Canceled) || cfg.Port != 0 {
 		t.Fatalf("%+v %v", cfg, err)
 	}
@@ -147,15 +129,19 @@ func TestLoadContextRetainsEarlierErrors(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cause := errors.New("earlier backend error")
-	l := MakeLoader(WithEngine(EngineFunc(func(_ context.Context, r LoadRequest) error {
-		if r.Name == "a" {
+	calls := 0
+	contextHook = func() error {
+		calls++
+		if calls == 1 {
 			return cause
 		}
 		cancel()
-		return nil
-	})), WithDiagnostics())
+		return context.Canceled
+	}
+	defer func() { contextHook = nil }()
+	l := MakeLoader(WithDiagnostics())
 	for _, n := range []string{"a", "b", "c"} {
-		l.Register[engineConfig](n)
+		l.Register[contextConfig](n)
 	}
 	err := l.LoadContext(ctx)
 	if !errors.Is(err, cause) || !errors.Is(err, context.Canceled) {
@@ -196,7 +182,6 @@ func TestLoadContextCancellationReportBoundaries(t *testing.T) {
 				if isBuiltin {
 					opts = append(opts, WithEnv(nil))
 				} else {
-					opts = append(opts, WithEngine(EngineFunc(func(context.Context, LoadRequest) error { return nil })))
 				}
 				l := MakeLoader(opts...)
 				if stage == "defaults" {
@@ -231,6 +216,7 @@ func (v *cancelText) UnmarshalText(raw []byte) error {
 
 type cancelTextConfig struct {
 	Value cancelText `env:"VALUE"`
+	Next  cancelText `env:"NEXT"`
 }
 
 var errUnexpectedTextValidation = errors.New("Validate must not run after decoder cancellation")
@@ -251,15 +237,29 @@ func TestLoadContextCanceledDuringUnmarshalText(t *testing.T) {
 		cancel()
 	}
 
-	loader := MakeLoader(WithEnv(map[string]string{
+	loader := MakeLoader(WithDiagnostics(), WithEnv(map[string]string{
 		"APP_VALUE": "decoded",
+		"APP_NEXT":  "must be skipped",
 	}))
 	handle := loader.Register[cancelTextConfig]("app")
+	loader.Register[cancelTextConfig]("later")
 
-	// A Validate call would add its sentinel error to the cancellation error.
 	err := loader.LoadContext(ctx)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("LoadContext error = %v, want context.Canceled", err)
+	}
+	if count := strings.Count(err.Error(), context.Canceled.Error()); count != 1 {
+		t.Fatalf("cancellation reported %d times: %v", count, err)
+	}
+	report := loader.Report()
+	if len(report.Configs) != 2 || report.Configs[0].InstanceName != "app" || report.Configs[0].Status != ConfigInterrupted || report.Configs[1].Status != ConfigNotProcessed {
+		t.Fatalf("unexpected configuration diagnostics: %+v", report)
+	}
+	fields := report.Configs[0].Variables
+	if len(fields) != 2 ||
+		fields[0].Name != "APP_VALUE" || fields[0].Status != VariableSucceeded || fields[0].Source != SourceEnv ||
+		fields[1].Name != "APP_NEXT" || fields[1].Status != VariableNotProcessed || fields[1].Source != SourceUnknown {
+		t.Fatalf("unexpected field diagnostics: %+v", fields)
 	}
 	if errors.Is(err, errUnexpectedTextValidation) {
 		t.Fatalf("Validate ran after decoder cancellation: %v", err)

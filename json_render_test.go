@@ -28,10 +28,10 @@ type textAppendOnly int
 func (textAppendOnly) AppendText(dst []byte) ([]byte, error) { return append(dst, "encoded"...), nil }
 
 type asymmetricJSONDefaults struct {
-	Legacy []jsonEncodeOnly                  `env:"LEGACY" envFormat:"json"`
-	Stream map[string][]jsonStreamEncodeOnly `env:"STREAM" envFormat:"json"`
-	Text   []textEncodeOnly                  `env:"TEXT" envFormat:"json"`
-	Append []textAppendOnly                  `env:"APPEND" envFormat:"json"`
+	Legacy []jsonEncodeOnly                  `env:"LEGACY"`
+	Stream map[string][]jsonStreamEncodeOnly `env:"STREAM"`
+	Text   []textEncodeOnly                  `env:"TEXT"`
+	Append []textAppendOnly                  `env:"APPEND"`
 }
 
 func (c *asymmetricJSONDefaults) SetDefaults() {
@@ -76,8 +76,8 @@ func (v *jsonStreamDecodeOnly) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 }
 
 type decoderOnlyDefaults struct {
-	Legacy []jsonDecodeOnly                  `env:"LEGACY" envFormat:"json"`
-	Stream map[string][]jsonStreamDecodeOnly `env:"STREAM" envFormat:"json"`
+	Legacy []jsonDecodeOnly                  `env:"LEGACY"`
+	Stream map[string][]jsonStreamDecodeOnly `env:"STREAM"`
 }
 
 func (c *decoderOnlyDefaults) SetDefaults() {
@@ -112,7 +112,7 @@ func TestJSONDecoderOnlyDefaults(t *testing.T) {
 }
 
 type pairedJSONDefault struct {
-	Values []pairedJSONNumber `env:"VALUES" envFormat:"json"`
+	Values []pairedJSONNumber `env:"VALUES"`
 }
 
 func (c *pairedJSONDefault) SetDefaults() { c.Values = []pairedJSONNumber{7} }
@@ -157,7 +157,7 @@ func TestJSONAsymmetricDefaultEncoders(t *testing.T) {
 }
 
 type jsonNaNDefault struct {
-	Values []map[floatStructKey]int `env:"VALUES" envFormat:"json"`
+	Values []map[floatStructKey]int `env:"VALUES"`
 }
 
 func (c *jsonNaNDefault) SetDefaults() {

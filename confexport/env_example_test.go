@@ -3,17 +3,16 @@ package confexport
 import (
 	"bytes"
 	"errors"
-	"fmt"
-	. "github.com/uchaloop/confmaker/v2"
+	. "github.com/uchaloop/confmaker/v3"
 	"io"
 	"strings"
 	"testing"
 
-	secret "github.com/uchaloop/confmaker/v2/internal/testsecret"
+	"github.com/uchaloop/secret/v2"
 )
 
 type envExampleConfig struct {
-	Host      string        `env:"HOST,notEmpty" envDescription:"API address\nUse the staging endpoint"`
+	Host      string        `env:"HOST,nonempty" envDoc:"API address\nUse the staging endpoint"`
 	Count     int           `env:"COUNT"`
 	Enabled   bool          `env:"ENABLED"`
 	Token     secret.Secret `env:"TOKEN,required"`
@@ -21,8 +20,8 @@ type envExampleConfig struct {
 	Command   string        `env:"COMMAND"`
 	Multiline string        `env:"MULTILINE"`
 	Pool      struct {
-		Size int `env:"SIZE" envDescription:"Pool size"`
-	} `envPrefix:"POOL_"`
+		Size int `env:"SIZE" envDoc:"Pool size"`
+	} `env:"prefix=POOL_"`
 }
 
 func (c *envExampleConfig) SetDefaults() {
@@ -51,7 +50,7 @@ func TestWriteEnvExample(t *testing.T) {
 		"# API address\n# Use the staging endpoint\n# Required; must not be empty.\nAPP_HOST=https://api.example.test\n\n" +
 		"# APP_COUNT=\n\n# APP_ENABLED=\n\n" +
 		"# Required.\n# Secret; supply your own value.\n# APP_TOKEN=\n\n" +
-		"APP_LABELS=single\n\n# APP_COMMAND=\n\n# APP_MULTILINE=\n\n" +
+		"# APP_LABELS=\n\n# APP_COMMAND=\n\n# APP_MULTILINE=\n\n" +
 		"# Pool size\nAPP_POOL_SIZE=5\n\n"
 	if output.String() != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", &output, want)
@@ -68,12 +67,11 @@ func TestWriteEnvExample(t *testing.T) {
 }
 
 func TestWriteEnvExampleEscapesCommentContent(t *testing.T) {
-	loader := makeTestLoader()
-	loader.Register[struct {
-		Value string `env:"BAD\nINJECTED" envDescription:"first\rINJECTED=value\x00"`
-	}]("app")
+	manifest := ManifestResult{Configs: []ConfigManifest{{Variables: []Variable{{
+		Name: "BAD\nINJECTED", Description: "first\rINJECTED=value\x00",
+	}}}}}
 	var output bytes.Buffer
-	if err := loader.WriteEnvExample(&output); err != nil {
+	if err := WriteEnvExample(&output, manifest); err != nil {
 		t.Fatal(err)
 	}
 
@@ -137,20 +135,49 @@ func TestEnvExampleAssignmentSyntax(t *testing.T) {
 	}
 }
 
-func ExampleWriteEnvExample() {
+func TestEnvExampleRequiredPlaceholder(t *testing.T) {
 	loader := makeTestLoader()
 	loader.Register[struct {
-		URL string `env:"URL,notEmpty" envDescription:"Service endpoint"`
+		URL string `env:"URL,nonempty" envDoc:"Service endpoint"`
 	}]("api")
 	var output bytes.Buffer
 	if err := loader.WriteEnvExample(&output); err != nil {
-		panic(err)
+		t.Fatal(err)
 	}
 
-	fmt.Print(output.String())
-	// Output:
-	// # Configuration: "api"
-	// # Service endpoint
-	// # Required; must not be empty.
-	// # API_URL=
+	const want = "# Configuration: \"api\"\n# Service endpoint\n# Required; must not be empty.\n# API_URL=\n\n"
+	if output.String() != want {
+		t.Fatalf("ENV template = %q, want %q", output.String(), want)
+	}
+}
+
+func TestEnvExampleConflictingSharedDefaults(t *testing.T) {
+	variable := func(value string) Variable {
+		return Variable{Name: "TOKEN", Default: DefaultInfo{State: DefaultRendered, Text: value}}
+	}
+	manifest := ManifestResult{Configs: []ConfigManifest{
+		{InstanceName: "primary", Variables: []Variable{variable("production")}},
+		{InstanceName: "replica", Variables: []Variable{variable("staging")}},
+	}}
+	var output bytes.Buffer
+	if err := WriteEnvExample(&output, manifest); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(output.String(), "# TOKEN=\n") != 2 || strings.Contains(output.String(), "production") || strings.Contains(output.String(), "staging") {
+		t.Fatal(output.String())
+	}
+}
+
+func TestSharedDefaultMustBeRenderableByEveryRegistration(t *testing.T) {
+	manifest := ManifestResult{Configs: []ConfigManifest{
+		{Variables: []Variable{{Name: "PORT", Default: DefaultInfo{State: DefaultZero}}}},
+		{Variables: []Variable{{Name: "PORT", Default: DefaultInfo{State: DefaultRendered, Text: "auto"}}}},
+	}}
+	var output bytes.Buffer
+	if err := WriteEnvExample(&output, manifest); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(output.String(), "# PORT=\n") != 2 {
+		t.Fatal(output.String())
+	}
 }

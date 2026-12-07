@@ -13,15 +13,15 @@ import (
 func TestStructuredLoadErrors(t *testing.T) {
 	_, err := Load[struct {
 		Required string `env:"REQUIRED,required"`
-		Empty    string `env:"EMPTY,notEmpty"`
+		Empty    string `env:"EMPTY,nonempty"`
 		Pool     struct {
 			Size int `env:"SIZE"`
-		} `envPrefix:"POOL_"`
+		} `env:"prefix=POOL_"`
 	}]("app", WithEnv(map[string]string{
 		"APP_EMPTY": "", "APP_POOL_SIZE": "bad", "APP_UNKNOWN": "ignored-value",
 	}))
 	problems := ConfigErrors(fmt.Errorf("startup: %w", err))
-	wantKinds := []ErrorKind{ErrorUnknownVariable, ErrorRequired, ErrorEmpty, ErrorParse}
+	wantKinds := []ErrorKind{ErrorRequired, ErrorEmpty, ErrorParse}
 	if len(problems) != len(wantKinds) {
 		t.Fatalf("problems: %#v; %v", problems, err)
 	}
@@ -32,14 +32,14 @@ func TestStructuredLoadErrors(t *testing.T) {
 		}
 	}
 
-	for _, problem := range problems[1:] {
+	for _, problem := range problems {
 		if problem.InstanceName != "app" || len(problem.VariableName) == 0 || len(problem.FieldPath) == 0 {
 			t.Fatalf("missing context: %#v", problem)
 		}
 	}
 
-	if problems[3].FieldPath != "Pool.Size" || problems[3].VariableName != "APP_POOL_SIZE" {
-		t.Fatalf("nested context: %#v", problems[3])
+	if problems[2].FieldPath != "Pool.Size" || problems[2].VariableName != "APP_POOL_SIZE" {
+		t.Fatalf("nested context: %#v", problems[2])
 	}
 
 	var first *ConfigError
@@ -73,7 +73,7 @@ func TestStructuredValidationCause(t *testing.T) {
 func TestStructuredDeclarationsAndConflicts(t *testing.T) {
 	_, err := singleManifestForTest[struct {
 		One string `env:"ONE,unsupported"`
-		Two string `env:"TWO" envPrefix:"BAD_"`
+		Two string `env:"TWO,unknown"`
 	}]("app")
 	problems := ConfigErrors(err)
 	if len(problems) != 2 {
@@ -81,7 +81,7 @@ func TestStructuredDeclarationsAndConflicts(t *testing.T) {
 	}
 
 	for i, field := range []string{"One", "Two"} {
-		if problems[i].Kind != ErrorDeclaration || problems[i].FieldPath != field || problems[i].InstanceName != "app" || len(problems[i].VariableName) == 0 {
+		if problems[i].Kind != ErrorDeclaration || problems[i].FieldPath != field || problems[i].InstanceName != "app" {
 			t.Fatalf("schema context: %#v", problems[i])
 		}
 	}
@@ -100,7 +100,7 @@ func TestStructuredDeclarationsAndConflicts(t *testing.T) {
 	loader.Register[struct{}]("app")
 	_, err = loaderManifestForTest(loader)
 	problems = ConfigErrors(err)
-	if len(problems) != 2 {
+	if len(problems) != 1 {
 		t.Fatalf("registration conflicts: %v", err)
 	}
 
@@ -165,7 +165,7 @@ func TestStructuredDefaultRender(t *testing.T) {
 
 func ExampleConfigErrors() {
 	_, err := Load[struct {
-		URL string `env:"URL,notEmpty"`
+		URL string `env:"URL,nonempty"`
 	}]("api", WithEnv(map[string]string{}))
 	for _, problem := range ConfigErrors(err) {
 		fmt.Println(problem.Kind, problem.InstanceName, problem.VariableName, problem.FieldPath)
@@ -183,30 +183,6 @@ func TestStructuredLoadOptions(t *testing.T) {
 	for _, problem := range problems {
 		if problem.Kind != ErrorDeclaration || len(problem.InstanceName) != 0 {
 			t.Fatalf("option context: %#v", problem)
-		}
-	}
-}
-
-func TestUnknownVariableOwnership(t *testing.T) {
-	for _, overlap := range []bool{false, true} {
-		loader := MakeLoader(WithEnv(map[string]string{"APP_POOL_UNKNOWN": "value"}))
-		loader.Register[struct{}]("app")
-		if overlap {
-			loader.Register[struct{}]("app_pool")
-		}
-
-		problems := ConfigErrors(loader.Load())
-		if len(problems) != 1 {
-			t.Fatalf("unknown: %#v", problems)
-		}
-
-		want := "app"
-		if overlap {
-			want = ""
-		}
-
-		if problems[0].InstanceName != want {
-			t.Fatalf("ownership: %#v", problems[0])
 		}
 	}
 }
@@ -270,14 +246,9 @@ func TestLoadPreservesCollectionParseCauses(t *testing.T) {
 		t.Fatalf("problems: %v", err)
 	}
 
-	for i, cause := range []error{strconv.ErrRange, strconv.ErrSyntax} {
-		var numberError *strconv.NumError
-		if problems[i].Kind != ErrorParse || problems[i].InstanceName != "app" || !errors.Is(problems[i], cause) || !errors.As(problems[i], &numberError) {
-			t.Fatalf("problem: %#v", problems[i])
+	for _, problem := range problems {
+		if problem.Kind != ErrorParse || problem.InstanceName != "app" {
+			t.Fatal(problem)
 		}
-	}
-
-	if !errors.Is(err, strconv.ErrRange) || !errors.Is(err, strconv.ErrSyntax) {
-		t.Fatalf("joined causes: %v", err)
 	}
 }

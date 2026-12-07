@@ -3,7 +3,6 @@ package confmaker
 import (
 	"errors"
 	"reflect"
-	"slices"
 )
 
 // DefaultState describes evaluation without claiming an explicit default exists.
@@ -23,21 +22,20 @@ type DefaultInfo struct {
 	Text  string
 }
 
-// ErrManifestUnsupported indicates that a custom engine does not provide manifests.
-var ErrManifestUnsupported = errors.New("manifest requires the built-in engine")
-
 // Variable describes a field using the same schema that loads it.
 type Variable struct {
 	Name, FieldPath, Description, Type string
 	Required, NotEmpty, Secret         bool
-	Format, Separator, KeyValSeparator string
+	Format                             string
 	Default                            DefaultInfo
 }
 
 // ConfigManifest describes one registration without loaded values.
 type ConfigManifest struct {
-	InstanceName, Prefix string
-	Variables            []Variable
+	GoType, InstanceName string
+	// ShortGoType is the package-qualified Go spelling used in Markdown headings.
+	ShortGoType string `json:"-"`
+	Variables   []Variable
 }
 
 // ManifestResult is an independent description with optional default-render problems.
@@ -48,8 +46,8 @@ type ManifestResult struct {
 
 // ManifestProblem deliberately excludes error messages and causes.
 type ManifestProblem struct {
-	Kind                                  ErrorKind
-	InstanceName, VariableName, FieldPath string
+	Kind                                          ErrorKind
+	GoType, InstanceName, VariableName, FieldPath string
 }
 
 // DescribeOption configures the single-configuration Manifest operation.
@@ -76,17 +74,13 @@ func IncludeDefaults() ManifestOption {
 	return manifestOption(func(s *manifestSettings) { s.isDefaultsIncluded = true })
 }
 
-// Manifest returns ErrManifestUnsupported for custom engines without calling user code.
-// With the built-in engine it describes a registration snapshot. Without IncludeDefaults it runs
-// no user methods and reads no ENV. Configurations are sorted by instance name;
-// variables follow declaration order. Returned slices are independent snapshots.
+// Manifest describes a snapshot of the registrations and their effective sensitivity.
+// Without IncludeDefaults it reads no ENV and runs no user methods.
+// Variables follow declaration order. Returned slices are independent snapshots.
 // Schema errors return no result; render problems stay in the result with a nil
 // error. Loaded values are never used. Concurrent calls with IncludeDefaults
 // require user defaults and marshalers to support concurrent invocation.
 func (l *Loader) Manifest(opts ...ManifestOption) (ManifestResult, error) {
-	if l.env.isEngineSet {
-		return ManifestResult{}, ErrManifestUnsupported
-	}
 	var settings manifestSettings
 	for _, o := range opts {
 		if o == nil {
@@ -100,32 +94,21 @@ func (l *Loader) Manifest(opts ...ManifestOption) (ManifestResult, error) {
 		o.applyManifest(&settings)
 	}
 	l.mu.Lock()
-	regs := slices.Clone(l.registrations)
+	regs := snapshotRegistrations(l.registrations)
 	l.mu.Unlock()
 	sortRegistrations(regs)
-	var errs []error
-	descriptors := make([]descriptor, 0, len(regs))
-	for _, r := range regs {
-		if r.err != nil {
-			errs = append(errs, r.err)
-		} else {
-			descriptors = append(descriptors, r.descriptor)
-		}
-	}
-
-	if _, err := checkRegistrations(descriptors); err != nil {
-		errs = append(errs, err)
-	}
-
+	errs := appendRegistrationErrors(nil, regs, nil)
 	if err := errors.Join(errs...); err != nil {
 		return ManifestResult{}, err
 	}
 
-	result := ManifestResult{Configs: make([]ConfigManifest, 0, len(descriptors))}
-	for _, d := range descriptors {
+	result := ManifestResult{Configs: make([]ConfigManifest, 0, len(regs))}
+	for _, r := range regs {
+		d := r.descriptor
 		config := ConfigManifest{
 			InstanceName: d.instanceName,
-			Prefix:       d.prefix,
+			GoType:       d.goType,
+			ShortGoType:  r.rootType.String(),
 			Variables:    make([]Variable, 0, len(d.fields)),
 		}
 		for _, f := range d.fields {
@@ -134,17 +117,15 @@ func (l *Loader) Manifest(opts ...ManifestOption) (ManifestResult, error) {
 				state = DefaultRedacted
 			}
 			config.Variables = append(config.Variables, Variable{
-				Name:            f.Name,
-				FieldPath:       f.field,
-				Description:     f.Description,
-				Type:            f.Type,
-				Required:        f.IsRequired,
-				NotEmpty:        f.IsNotEmpty,
-				Secret:          f.IsSecret,
-				Format:          f.format,
-				Separator:       f.separator,
-				KeyValSeparator: f.keyValSeparator,
-				Default:         DefaultInfo{State: state},
+				Name:        f.Name,
+				FieldPath:   f.field,
+				Description: f.Description,
+				Type:        f.Type,
+				Required:    f.IsRequired,
+				NotEmpty:    f.IsNotEmpty,
+				Secret:      f.IsSecret,
+				Format:      f.format,
+				Default:     DefaultInfo{State: state},
 			})
 		}
 
@@ -159,7 +140,7 @@ func (l *Loader) Manifest(opts ...ManifestOption) (ManifestResult, error) {
 
 // Manifest describes one configuration with the same result model as Loader.Manifest.
 // Options may include ConfigOption values such as WithPrefix and ManifestOption
-// values such as IncludeDefaults. It resolves EnvPrefix during registration
+// values such as IncludeDefaults. It resolves final ENV keys during registration
 // but does not load the configuration or evaluate defaults unless requested.
 func Manifest[T any](name string, opts ...DescribeOption) (ManifestResult, error) {
 	var configs []ConfigOption
@@ -202,6 +183,7 @@ func evaluateDefaults(d descriptor, variables []Variable) []ManifestProblem {
 			variables[i].Default = DefaultInfo{State: DefaultUnrenderable}
 			problems = append(problems, ManifestProblem{
 				Kind:         ErrorDefaultRender,
+				GoType:       d.goType,
 				InstanceName: d.instanceName,
 				VariableName: f.Name,
 				FieldPath:    f.field,

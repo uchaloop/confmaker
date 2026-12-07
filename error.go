@@ -6,27 +6,24 @@ import (
 	"strings"
 )
 
-// describeParseError reports a value that would not parse. The value of a secret
-// is left out: the variable is named, never its contents.
-func describeParseError(b fieldSpec, err error) error {
-	if b.IsSecret {
+func describeParseError(field fieldSpec, err error) error {
+	if field.IsSecret {
 		return makeConfigError(
 			ErrorParse,
-			b.Name,
-			b.field,
-			fmt.Errorf("variable %q holds a value that is not valid for %s", b.Name, b.Type),
+			field.Name,
+			field.field,
+			fmt.Errorf("variable %q holds a value that is not valid for %s", field.Name, field.Type),
 		)
 	}
 
 	return makeConfigError(
 		ErrorParse,
-		b.Name,
-		b.field,
-		fmt.Errorf("variable %q: %w", b.Name, err),
+		field.Name,
+		field.field,
+		fmt.Errorf("variable %q: %w", field.Name, err),
 	)
 }
 
-// configError labels each error line with its instance name.
 type configError struct {
 	name string
 	err  error
@@ -45,8 +42,6 @@ func (e configError) Error() string {
 	return strings.Join(lines, "\n")
 }
 
-// Unwrap keeps errors.Is and errors.As reaching what the stage reported, each
-// error inside a join included.
 func (e configError) Unwrap() error { return e.err }
 
 // ErrorKind identifies the stage or condition that produced a ConfigError.
@@ -56,16 +51,15 @@ type ErrorKind string
 const (
 	// ErrorDeclaration identifies invalid config types, tags, names or options.
 	ErrorDeclaration ErrorKind = "declaration"
-	// ErrorConflict identifies competing names, prefixes or variables.
+	// ErrorConflict identifies a repeated (Go type, registration name) pair in a
+	// loader or fields that resolve to the same ENV key within one registration.
 	ErrorConflict ErrorKind = "conflict"
 	// ErrorRequired identifies an absent required variable.
 	ErrorRequired ErrorKind = "required"
-	// ErrorEmpty identifies an empty variable declared notEmpty.
+	// ErrorEmpty identifies an empty variable declared nonempty.
 	ErrorEmpty ErrorKind = "empty"
 	// ErrorParse identifies a value that could not be parsed.
 	ErrorParse ErrorKind = "parse"
-	// ErrorUnknownVariable identifies an undeclared variable under a config prefix.
-	ErrorUnknownVariable ErrorKind = "unknown_variable"
 	// ErrorValidation identifies an error returned by Validate.
 	ErrorValidation ErrorKind = "validation"
 	// ErrorDefaultRender identifies a default that could not be rendered.
@@ -78,6 +72,7 @@ const (
 // and user validation may contain values; secret parse causes are discarded.
 // Use errors.As to find the first problem or ConfigErrors to collect all of them.
 type ConfigError struct {
+	GoType       string
 	Kind         ErrorKind
 	InstanceName string
 	VariableName string
@@ -144,8 +139,6 @@ func ConfigErrors(err error) []*ConfigError {
 	return result
 }
 
-// attachConfigInstance copies library-owned problems before attributing them.
-// It does not rewrite user causes inside a ConfigError.
 func attachConfigInstance(name string, err error) error {
 	switch problem := err.(type) {
 	case *ConfigError:
@@ -166,8 +159,6 @@ func attachConfigInstance(name string, err error) error {
 	}
 }
 
-// scalarParseError keeps a concise diagnostic and the standard parser's cause.
-// Secret field handling discards this entire chain before reporting the error.
 type scalarParseError struct {
 	message string
 	cause   error
@@ -180,3 +171,23 @@ func makeScalarParseErrorf(cause error, format string, args ...any) *scalarParse
 func (e *scalarParseError) Error() string { return e.message }
 
 func (e *scalarParseError) Unwrap() error { return e.cause }
+
+func attributeType(goType string, err error) error {
+	switch e := err.(type) {
+	case configError:
+		e.err = attributeType(goType, e.err)
+		return e
+	case *ConfigError:
+		cloned := *e
+		cloned.GoType = goType
+		return &cloned
+	case interface{ Unwrap() []error }:
+		var children []error
+		for _, child := range e.Unwrap() {
+			children = append(children, attributeType(goType, child))
+		}
+		return errors.Join(children...)
+	default:
+		return err
+	}
+}

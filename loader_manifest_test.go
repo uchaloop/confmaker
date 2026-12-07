@@ -8,7 +8,7 @@ import (
 )
 
 type manifestOnlyConfig struct {
-	Host string `env:"HOST,notEmpty"`
+	Host string `env:"HOST,nonempty"`
 }
 
 func (*manifestOnlyConfig) Validate() error { panic("Manifest called Validate") }
@@ -40,8 +40,8 @@ func TestLoaderManifestMatchesSingleConfig(t *testing.T) {
 	}
 
 	want := []ConfigManifest{
-		{InstanceName: "primary", Prefix: "PRIMARY_", Variables: primary},
-		{InstanceName: "replica", Prefix: "CUSTOM_", Variables: replica},
+		{InstanceName: "primary", ShortGoType: reflect.TypeFor[manifestConfig]().String(), GoType: reflect.TypeFor[manifestConfig]().PkgPath() + ".manifestConfig", Variables: primary},
+		{InstanceName: "replica", ShortGoType: reflect.TypeFor[manifestConfig]().String(), GoType: reflect.TypeFor[manifestConfig]().PkgPath() + ".manifestConfig", Variables: replica},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %#v, want %#v", got, want)
@@ -70,13 +70,12 @@ func TestLoaderManifestDoesNotUseLoadOptionsOrValidate(t *testing.T) {
 
 func TestLoaderManifestKeepsDefaultsSeparateFromLoadedValues(t *testing.T) {
 	t.Parallel()
-	loader := MakeLoader(WithEnv(map[string]string{"APP_ITEMS": "loaded"}))
+	loader := MakeLoader(WithEnv(map[string]string{"APP_ITEMS": `["loaded"]`}))
 	handle := loader.Register[schemaNested]("app")
 	before, err := loaderManifestForTest(loader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Manifest leaves registration open.
 	loader.Register[struct{}]("empty")
 	if err := loader.Load(); err != nil {
 		t.Fatal(err)
@@ -110,15 +109,6 @@ func TestLoaderManifestRejectsDeclarationsAndConflictsBeforeDefaults(t *testing.
 	cases := map[string]func(*Loader){
 		"declaration": func(l *Loader) { l.Register[invalidDefaults]("invalid") },
 		"name":        func(l *Loader) { l.Register[manifestPanicDefaults]("guard", WithPrefix("OTHER_")) },
-		"prefix":      func(l *Loader) { l.Register[manifestPanicDefaults]("other", WithPrefix("GUARD_")) },
-		"variable": func(l *Loader) {
-			l.Register[struct {
-				Host string `env:"MAIN_HOST"`
-			}]("db")
-			l.Register[struct {
-				Host string `env:"HOST"`
-			}]("db_main")
-		},
 	}
 
 	for name, register := range cases {
@@ -176,7 +166,6 @@ func TestEmptyLoaderManifest(t *testing.T) {
 	}
 }
 
-// This hook is used only by the non-parallel snapshot test below.
 var manifestDefaultsHook func()
 
 type manifestSnapshotConfig struct {
@@ -273,4 +262,81 @@ func TestManifestPanicDoesNotChangeLoad(t *testing.T) {
 	if l.Report().State != LoadNotStarted {
 		t.Fatal(l.Report())
 	}
+}
+
+func TestManifestSharedKeyRedaction(t *testing.T) {
+	type secretConfig struct {
+		Token string `env:"TOKEN,secret,shared"`
+	}
+	type plainConfig struct {
+		Token string `env:"TOKEN,shared"`
+	}
+	for _, secretFirst := range []bool{true, false} {
+		loader := MakeLoader()
+		if secretFirst {
+			loader.Register[secretConfig]("first", WithSharedFields())
+		}
+		loader.Register[plainConfig]("", WithSharedFields())
+		loader.Register[plainConfig]("probe")
+		if !secretFirst {
+			loader.Register[secretConfig]("first", WithSharedFields())
+		}
+		r, err := loader.Manifest(IncludeDefaults())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, cfg := range r.Configs {
+			v := cfg.Variables[0]
+			secret := v.Name == "TOKEN"
+			if v.Secret != secret || (v.Default.State == DefaultRedacted) != secret || v.FieldPath != "Token" || v.Format != "text" {
+				t.Fatal(cfg)
+			}
+		}
+	}
+	isolated, err := Manifest[plainConfig]("")
+	if err != nil || isolated.Configs[0].Variables[0].Secret {
+		t.Fatal(isolated, err)
+	}
+}
+
+func TestLoadAndManifestRegistrationErrorOrder(t *testing.T) {
+	t.Parallel()
+
+	type broken struct {
+		Port int `env:"PORT,unknown"`
+	}
+	loader := MakeLoader(WithEnv(nil), WithEnv(nil))
+	loader.Register[broken]("second")
+	loader.Register[manifestOnlyConfig]("duplicate")
+	loader.Register[broken]("first")
+	loader.Register[manifestOnlyConfig]("duplicate")
+
+	type problem struct {
+		kind                         ErrorKind
+		goType, instance, key, field string
+	}
+	brokenType := reflect.TypeFor[broken]().PkgPath() + ".broken"
+	duplicateType := reflect.TypeFor[manifestOnlyConfig]().PkgPath() + ".manifestOnlyConfig"
+	want := []problem{
+		{ErrorDeclaration, brokenType, "first", "FIRST_PORT", "Port"},
+		{ErrorDeclaration, brokenType, "second", "SECOND_PORT", "Port"},
+		{ErrorConflict, duplicateType, "duplicate", "", ""},
+	}
+	check := func(t *testing.T, err error, expected []problem) {
+		t.Helper()
+		var got []problem
+		for _, p := range ConfigErrors(err) {
+			got = append(got, problem{p.Kind, p.GoType, p.InstanceName, p.VariableName, p.FieldPath})
+		}
+		if !reflect.DeepEqual(got, expected) {
+			t.Fatalf("problems = %+v, want %+v", got, expected)
+		}
+	}
+	t.Run("Manifest", func(t *testing.T) {
+		_, err := loader.Manifest()
+		check(t, err, want)
+	})
+	t.Run("Load", func(t *testing.T) {
+		check(t, loader.Load(), append([]problem{{kind: ErrorDeclaration}}, want...))
+	})
 }

@@ -4,26 +4,22 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 )
 
-// fieldSpec describes a leaf without holding a config value or rendered default.
-// A registration shares this immutable schema between loading and inspection.
 type fieldSpec struct {
-	Name, Type                         string
-	format, separator, keyValSeparator string
-	Description                        string
-	IsRequired, IsSecret               bool
-	IsNotEmpty                         bool
-	field                              string
-	index                              []int
-	render                             renderer
-	parse                              parser
+	Name, Type           string
+	format               string
+	Description          string
+	IsRequired, IsSecret bool
+	IsNotEmpty           bool
+	field                string
+	index                []int
+	render               renderer
+	parse                parser
 }
 
-// prepareConfig validates registration options and compiles the schema before
-// defaults or validation run. EnvPrefix may run while resolving options.
-// Loading and manifest generation use the same path.
 func prepareConfig[T any](name string, opts []ConfigOption) (configSettings, []fieldSpec, error) {
 	settings, err := resolveSettings[T](name, opts)
 	if err != nil {
@@ -35,47 +31,28 @@ func prepareConfig[T any](name string, opts []ConfigOption) (configSettings, []f
 		))
 	}
 
-	fields, err := compileSchema(reflect.TypeFor[T](), settings.prefix)
+	fields, err := compileSchema(reflect.TypeFor[T](), settings.prefix, settings.isSharedEnabled)
 	if err != nil {
-		return settings, nil, wrapConfigError(settings.name, err)
+		return settings, fields, wrapConfigError(settings.name, err)
 	}
 
 	return settings, fields, nil
 }
 
-// compileSchema requires a struct type validated by prepareConfig.
-// It returns one fieldSpec per variable it
-// reads, under the given prefix. Every problem in the declaration is reported at
-// once, so a config with two mistakes does not take two runs to fix.
-//
-// A field is a leaf when its env tag names a variable. A struct field without
-// one is descended into, extending the prefix with its envPrefix tag; anything
-// else without an env tag is not configuration and is skipped.
-func compileSchema(root reflect.Type, prefix string) ([]fieldSpec, error) {
-	var errs []error
-
-	// Most fields of a config are configuration, so the top-level count is a
-	// close lower bound on the leaves - and a nested struct grows the slice from
-	// there rather than from nothing.
-	fieldSpecs := make([]fieldSpec, 0, root.NumField())
-
-	appendFields(
-		&fieldSpecs,
-		&errs,
-		root,
-		prefix,
-		"",
-		nil,
-	)
-
-	errs = append(errs, checkCollisions(fieldSpecs)...)
-
-	return fieldSpecs, errors.Join(errs...)
+func compileSchema(root reflect.Type, prefix string, isSharedEnabled bool) ([]fieldSpec, error) {
+	compiler := schemaCompiler{instancePrefix: prefix, isSharedEnabled: isSharedEnabled}
+	compiler.walk(root, "", "", nil, false)
+	compiler.errs = append(compiler.errs, checkCollisions(compiler.fields)...)
+	return compiler.fields, errors.Join(compiler.errs...)
 }
 
-// checkCollisions reports variables two fields both claim. One value would fill
-// both fields and the manifest would list the name twice - almost always an
-// envPrefix left off a second nested struct.
+type schemaCompiler struct {
+	instancePrefix  string
+	isSharedEnabled bool
+	fields          []fieldSpec
+	errs            []error
+}
+
 func checkCollisions(fieldSpecs []fieldSpec) []error {
 	claimed := make(map[string]string, len(fieldSpecs))
 
@@ -88,7 +65,7 @@ func checkCollisions(fieldSpecs []fieldSpec) []error {
 				b.Name,
 				b.field,
 				fmt.Errorf(
-					"variable %q is claimed by both %s and %s; give one of them an envPrefix",
+					"variable %q is claimed by both %s and %s; give the fields distinct keys",
 					b.Name,
 					first,
 					b.field,
@@ -104,214 +81,147 @@ func checkCollisions(fieldSpecs []fieldSpec) []error {
 	return errs
 }
 
-func appendFields(fieldSpecs *[]fieldSpec, errs *[]error, structType reflect.Type, prefix, path string, parent []int) {
-	for field := range structType.Fields() {
-		// An unexported field cannot be assigned, an embedded unexported type
-		// included, so it is not configuration.
-		if len(field.PkgPath) != 0 {
-			continue
-		}
-
+func (c *schemaCompiler) walk(t reflect.Type, prefix, path string, parent []int, isSharedByParent bool) {
+	for field := range t.Fields() {
 		fieldPath := path + field.Name
-		name, suffix, isOptionSet := strings.Cut(field.Tag.Get("env"), ",")
-		appendFieldError := func(err error) {
-			variableName := ""
-			if len(name) != 0 {
-				variableName = prefix + name
-			}
-
-			*errs = append(*errs, makeConfigError(
-				ErrorDeclaration,
-				variableName,
-				fieldPath,
-				err,
-			))
-		}
-		// `env:"-"` takes the field out of the config entirely, nested fields
-		// included.
-		if name == "-" {
-			continue
-		}
-
-		if _, isDeclared := field.Tag.Lookup("envDefault"); isDeclared {
-			appendFieldError(fmt.Errorf(
-				"field %s declares envDefault; a default belongs in SetDefaults, where code and tests can see it",
-				fieldPath,
-			))
-
-			continue
-		}
-
-		index := make([]int, len(parent)+len(field.Index))
-		copy(index, parent)
-		copy(index[len(parent):], field.Index)
-		_, isPrefixDeclared := field.Tag.Lookup("envPrefix")
-		_, isFormatDeclared := field.Tag.Lookup("envFormat")
-		_, isSeparatorDeclared := field.Tag.Lookup("envSeparator")
-		_, isKeyValSeparatorDeclared := field.Tag.Lookup("envKeyValSeparator")
-
-		switch {
-		case len(name) == 0 && isFormatDeclared:
-			appendFieldError(fmt.Errorf("field %s declares envFormat but names no variable", fieldPath))
-		case len(name) == 0 && (isSeparatorDeclared || isKeyValSeparatorDeclared):
-			appendFieldError(fmt.Errorf("field %s declares a separator but names no variable", fieldPath))
-		case len(name) != 0 && isPrefixDeclared:
-			// envPrefix extends the prefix a nested struct is read under. On a
-			// field that names its own variable it reads nothing, so a prefix
-			// meant to apply would silently not.
-			appendFieldError(fmt.Errorf(
-				"field %s names a variable and declares envPrefix; write the prefix into the variable name instead",
-				fieldPath,
-			))
-		case len(name) != 0:
-			leaf, err := compileField(
-				field,
-				name,
-				suffix,
-				prefix,
-				fieldPath,
-				index,
-			)
-			if err != nil {
-				*errs = append(*errs, makeConfigError(
-					ErrorDeclaration,
-					prefix+name,
-					fieldPath,
-					err,
-				))
-
-				continue
-			}
-
-			*fieldSpecs = append(*fieldSpecs, leaf)
-		case isOptionSet:
-			// A tag of options alone reads nothing. Treating it as an untagged
-			// field would drop a field its author plainly meant to configure.
-			appendFieldError(fmt.Errorf(
-				"field %s carries env options but names no variable", fieldPath,
-			))
-		case field.Type.Kind() == reflect.Struct:
-			appendFields(
-				fieldSpecs,
-				errs,
-				field.Type,
-				prefix+field.Tag.Get("envPrefix"),
-				fieldPath+".",
-				index,
-			)
-		case isNestedConfig(field.Type):
-			appendFieldError(fmt.Errorf(
-				"field %s nests a config through %s; nest by value so the variables it reads are known from the type",
-				fieldPath, field.Type.Kind(),
-			))
-		case isPrefixDeclared:
-			// The field is not configuration at all: it names no variable and
-			// is not a struct to descend into, so the prefix extends nothing
-			// and the field is skipped entirely. Saying so beats dropping it.
-			appendFieldError(fmt.Errorf(
-				"field %s declares envPrefix but is not a struct nested by value; only such a struct extends the prefix",
-				fieldPath,
-			))
+		if key, err := c.addField(field, prefix, fieldPath, parent, isSharedByParent); err != nil {
+			c.errs = append(c.errs, makeConfigError(ErrorDeclaration, key, fieldPath, fmt.Errorf("field %s: %w", fieldPath, err)))
 		}
 	}
 }
 
-// compileField builds the fieldSpec of a field that names a variable, choosing the
-// parser its type calls for.
-func compileField(
-	field reflect.StructField,
-	name, suffix, prefix, fieldPath string,
-	index []int,
-) (fieldSpec, error) {
-	opts, err := parseEnvTagOptions(suffix)
-	if err != nil {
-		return fieldSpec{}, fmt.Errorf("field %s: %w", fieldPath, err)
-	}
-
-	if err := checkPointerChains(field.Type, make(map[reflect.Type]bool)); err != nil {
-		return fieldSpec{}, fmt.Errorf("field %s: %w", fieldPath, err)
-	}
-
-	// The environment cannot carry a name with = or NUL: such a variable could
-	// be passed through WithEnv but never set in a process.
-	fullName := prefix + name
-	if strings.ContainsAny(fullName, "=\x00") {
-		return fieldSpec{}, fmt.Errorf("field %s reads %q, which no environment variable can be named", fieldPath, fullName)
-	}
-
-	isSecret := opts.isSecret || isSecretType(field.Type)
-	codec, err := makeFieldCodec(field)
-	if err != nil {
-		return fieldSpec{}, fmt.Errorf("field %s: %w", fieldPath, err)
-	}
-
-	format := field.Tag.Get("envFormat")
-	if len(format) == 0 {
-		format = "plain"
-	}
-	sep, kv := "", ""
-	if format == "plain" && !isTextForm(field.Type) {
-		if field.Type.Kind() == reflect.Slice || field.Type.Kind() == reflect.Map {
-			sep = field.Tag.Get("envSeparator")
-			if len(sep) == 0 {
-				sep = defaultSeparator
-			}
+func (c *schemaCompiler) addField(f reflect.StructField, prefix, path string, parent []int, isSharedByParent bool) (string, error) {
+	tag, isDeclared := f.Tag.Lookup("env")
+	doc, isDocDeclared := f.Tag.Lookup("envDoc")
+	if !f.IsExported() {
+		if isDeclared || isDocDeclared {
+			return "", errors.New("ENV declaration on an unexported field")
 		}
-		if field.Type.Kind() == reflect.Map {
-			kv = field.Tag.Get("envKeyValSeparator")
-			if len(kv) == 0 {
-				kv = defaultKeyValSeparator
-			}
-		}
+		return "", nil
 	}
-	return fieldSpec{
-		format:          format,
-		separator:       sep,
-		keyValSeparator: kv,
-		Name:            fullName,
-		Type:            field.Type.String(),
-		Description:     field.Tag.Get("envDescription"),
-		IsRequired:      opts.isRequired || opts.isNotEmpty,
-		IsNotEmpty:      opts.isNotEmpty,
-		IsSecret:        isSecret,
-		field:           fieldPath,
-		index:           index,
-		parse:           codec.parse,
-		render:          codec.render,
-	}, nil
+	index := append(slices.Clip(parent), f.Index...)
+	isNested := f.Type.Kind() == reflect.Struct && !isTextForm(f.Type)
+	if !isDeclared {
+		if isDocDeclared {
+			return "", errors.New("envDoc requires a named leaf")
+		}
+		if isNested {
+			c.walk(f.Type, prefix, path+".", index, isSharedByParent)
+		} else if isNestedConfig(f.Type) {
+			return "", fmt.Errorf("config through %s must nest by value", f.Type.Kind())
+		}
+		return "", nil
+	}
+	if tag == "-" {
+		if isDocDeclared {
+			return "", errors.New("envDoc requires a named leaf")
+		}
+		return "", nil
+	}
+	parts := strings.Split(tag, ",")
+	name := parts[0]
+	if fragment, ok := strings.CutPrefix(name, "prefix="); ok {
+		if !isValidEnvFragment(fragment) || !strings.HasSuffix(fragment, "_") {
+			return "", fmt.Errorf("invalid nested prefix %q", fragment)
+		}
+		if !isNested || isDocDeclared {
+			return "", fmt.Errorf("%q requires a nested struct by value without envDoc", tag)
+		}
+		if len(parts) > 2 || (len(parts) == 2 && parts[1] != "shared") {
+			return "", fmt.Errorf("invalid flags in %q", tag)
+		}
+		c.walk(f.Type, prefix+fragment, path+".", index, isSharedByParent || len(parts) == 2)
+		return "", nil
+	}
+	if !isValidEnvFragment(name) {
+		return "", fmt.Errorf("invalid ENV name fragment %q", name)
+	}
+	flags := parts[1:]
+	spec := fieldSpec{Name: prefix + name, Type: f.Type.String(), Description: doc, field: path, index: index}
+	isShared := c.isSharedEnabled && (isSharedByParent || slices.Contains(flags, "shared"))
+	if !isShared {
+		spec.Name = c.instancePrefix + spec.Name
+	}
+	return spec.Name, c.addLeaf(f, spec, flags)
 }
 
-// isNestedConfig reports whether t reaches a config through a pointer or a
-// collection - a shape whose variables cannot be known from the type alone,
-// because they depend on what is allocated or how many elements exist.
-//
-// Only a struct that names variables of its own counts. A field holding a
-// decimal, a nullable, or a timestamp reaches a struct too, and one without an
-// env tag is simply not configuration, the same as any other untagged field.
+func (c *schemaCompiler) addLeaf(f reflect.StructField, spec fieldSpec, flags []string) error {
+	if spec.Name[0] >= '0' && spec.Name[0] <= '9' {
+		return fmt.Errorf("invalid final ENV key %q", spec.Name)
+	}
+	err := spec.applyFlags(flags)
+	spec.IsSecret = slices.Contains(flags, "secret") || isSecretType(f.Type)
+	if err == nil {
+		var codec fieldCodec
+		codec, err = makeFieldCodec(f)
+		spec.parse, spec.render, spec.format = codec.parse, codec.render, codec.format
+	}
+	if err == nil || spec.IsSecret {
+		c.fields = append(c.fields, spec)
+	}
+	return err
+}
+
+func (spec *fieldSpec) applyFlags(flags []string) error {
+	isSharedFlagSet := false
+	for _, flag := range flags {
+		var target *bool
+		switch flag {
+		case "secret":
+			target = &spec.IsSecret
+		case "required":
+			target = &spec.IsRequired
+		case "nonempty":
+			target = &spec.IsNotEmpty
+		case "shared":
+			target = &isSharedFlagSet
+		default:
+			return fmt.Errorf("unknown env option %q", flag)
+		}
+		if *target {
+			return fmt.Errorf("repeated env option %q", flag)
+		}
+		*target = true
+	}
+	if spec.IsRequired && spec.IsNotEmpty {
+		return errors.New("required and nonempty cannot be combined")
+	}
+	return nil
+}
+
+func isEnvFragmentChar(r rune) bool {
+	return r == '_' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+}
+
+func isValidEnvFragment(s string) bool {
+	for _, r := range s {
+		if !isEnvFragmentChar(r) {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
 func isNestedConfig(t reflect.Type) bool {
 	switch t.Kind() {
 	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
-		return isVariableDeclared(t.Elem())
+		return isTypeVariableDeclared(t, make(map[reflect.Type]bool))
 	default:
 		return false
 	}
 }
 
-// isVariableDeclared follows nested shapes with cycle protection. Untagged
-// fields only count as configuration when their type graph declares ENV fields.
-func isVariableDeclared(t reflect.Type) bool {
-	return isTypeVariableDeclared(t, make(map[reflect.Type]bool))
-}
-
 func isTypeVariableDeclared(t reflect.Type, seen map[reflect.Type]bool) bool {
-	if seen[t] {
+	if seen[t] || isTextForm(t) {
 		return false
 	}
 
 	seen[t] = true
 
 	switch t.Kind() {
-	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+	case reflect.Map:
+		return isTypeVariableDeclared(t.Key(), seen) || isTypeVariableDeclared(t.Elem(), seen)
+	case reflect.Pointer, reflect.Slice, reflect.Array:
 		return isTypeVariableDeclared(t.Elem(), seen)
 	case reflect.Struct:
 		for field := range t.Fields() {
@@ -319,12 +229,13 @@ func isTypeVariableDeclared(t reflect.Type, seen map[reflect.Type]bool) bool {
 				continue
 			}
 
-			name, _, _ := strings.Cut(field.Tag.Get("env"), ",")
-			if name == "-" {
+			tag, isDeclared := field.Tag.Lookup("env")
+			_, isDocDeclared := field.Tag.Lookup("envDoc")
+			if tag == "-" && !isDocDeclared {
 				continue
 			}
 
-			if len(name) != 0 || isTypeVariableDeclared(field.Type, seen) {
+			if isDeclared || isDocDeclared || isTypeVariableDeclared(field.Type, seen) {
 				return true
 			}
 		}
@@ -333,115 +244,33 @@ func isTypeVariableDeclared(t reflect.Type, seen map[reflect.Type]bool) bool {
 	return false
 }
 
-// checkPointerChains rejects pointer-only cycles, while allowing recursive
-// structs and collections whose pointers eventually reach a concrete shape.
-func checkPointerChains(t reflect.Type, seen map[reflect.Type]bool) error {
-	return checkENVShape(t, false, seen)
-}
-
-func checkENVShape(t reflect.Type, isInCollection bool, seen map[reflect.Type]bool) error {
-	if t.Kind() == reflect.Pointer {
-		if isInCollection || t.Elem().Kind() == reflect.Pointer {
-			return fmt.Errorf("unsupported pointer shape %s", t)
-		}
-		elem := t.Elem()
-		if isTextForm(elem) {
-			return nil
-		}
-		switch elem.Kind() {
-		case reflect.Slice, reflect.Map, reflect.Array, reflect.Struct, reflect.Interface:
-			return fmt.Errorf("pointer %s must refer to a scalar or text type", t)
-		}
-		return nil
-	}
-	if seen[t] {
-		return nil
-	}
-	seen[t] = true
-	if isTextForm(t) {
-		return nil
-	}
-	switch t.Kind() {
-	case reflect.Slice, reflect.Array:
-		return checkENVShape(t.Elem(), true, seen)
-	case reflect.Map:
-		if err := checkENVShape(t.Key(), true, seen); err != nil {
-			return err
-		}
-		return checkENVShape(t.Elem(), true, seen)
-	}
-	return nil
-}
-
-// envTagOptions are what an env tag's comma-separated suffix carries.
-type envTagOptions struct {
-	isRequired bool
-	isNotEmpty bool
-	isSecret   bool
-}
-
-// parseEnvTagOptions reads that suffix. An option the tag does not define is an
-// error: an unrecognised one would otherwise be ignored, so a misspelled
-// "require" would leave the field optional and say nothing.
-func parseEnvTagOptions(suffix string) (envTagOptions, error) {
-	var (
-		parsed envTagOptions
-		errs   []error
-	)
-
-	for rest := suffix; len(rest) != 0; {
-		var current string
-
-		current, rest, _ = strings.Cut(rest, ",")
-
-		switch current {
-		case "":
-		case "secret":
-			parsed.isSecret = true
-		case "required":
-			parsed.isRequired = true
-		case "notEmpty":
-			parsed.isNotEmpty = true
-		default:
-			errs = append(errs, fmt.Errorf(
-				"unknown env option %q; the tag takes required, notEmpty and secret",
-				current,
-			))
-		}
-	}
-
-	return parsed, errors.Join(errs...)
-}
-
-// descriptor carries immutable schema and a factory for fresh defaults.
-// Loading and manifest generation use independent instances from that factory.
 type descriptor struct {
+	goType       string
 	instanceName string
 	prefix       string
 	fields       []fieldSpec
 	defaults     func() any
 }
 
-// makeDescriptor compiles T's schema and binds its defaults factory.
-// Defaults are not evaluated until the factory is called.
 func makeDescriptor[T any](name string, opts []ConfigOption) (descriptor, error) {
 	set, fields, err := prepareConfig[T](name, opts)
-	if err != nil {
-		return descriptor{instanceName: set.name, prefix: set.prefix}, err
-	}
-
-	return descriptor{
+	d := descriptor{
+		goType:       displayType(reflect.TypeFor[T]()),
 		instanceName: set.name,
 		prefix:       set.prefix,
 		fields:       fields,
-		defaults:     makeDefaults[T],
-	}, nil
+	}
+	if err == nil {
+		d.defaults = makeDefaults[T]
+	}
+	return d, err
 }
 
 var secretValueType = reflect.TypeFor[SensitiveValue]()
 
 // SensitiveValue marks a value that must not be disclosed by configuration tooling.
-// The marker is inspected by type and is never called.
+// The marker is inspected by type and is never called. Applications can use
+// secret.Secret from github.com/uchaloop/secret/v2 or implement the marker on their own types.
 type SensitiveValue interface{ IsSensitive() }
 
 func isSecretType(t reflect.Type) bool { return isSensitiveType(t, make(map[reflect.Type]bool)) }
@@ -455,9 +284,6 @@ func isSensitiveType(t reflect.Type, seen map[reflect.Type]bool) bool {
 		return true
 	}
 
-	if isTextForm(t) {
-		return false
-	}
 	switch t.Kind() {
 	case reflect.Pointer, reflect.Slice, reflect.Array:
 		return isSensitiveType(t.Elem(), seen)
@@ -466,4 +292,66 @@ func isSensitiveType(t reflect.Type, seen map[reflect.Type]bool) bool {
 	}
 
 	return false
+}
+
+func displayType(t reflect.Type) string {
+	if t.Name() != "" && t.PkgPath() != "" {
+		return t.PkgPath() + "." + t.Name()
+	}
+	return t.String()
+}
+
+func appendRegistrationErrors(errs []error, registrations []*registration, report *LoadReport) []error {
+	for _, registration := range registrations {
+		if registration.err != nil {
+			errs = append(errs, registration.err)
+		}
+	}
+	if err := checkIdentityConflicts(registrations, report); err != nil {
+		errs = append(errs, err)
+	}
+	return errs
+}
+
+func checkIdentityConflicts(regs []*registration, report *LoadReport) error {
+	type identity struct {
+		typ  reflect.Type
+		name string
+	}
+	seen := make(map[identity]int)
+	var errs []error
+	for i, r := range regs {
+		key := identity{r.rootType, r.instanceName}
+		if first, exists := seen[key]; exists {
+			if report != nil {
+				report.Configs[first].Status = ConfigFailed
+				report.Configs[i].Status = ConfigFailed
+			}
+			errs = append(errs, &ConfigError{GoType: r.goType, InstanceName: r.instanceName, Kind: ErrorConflict, err: fmt.Errorf("registration %s %q occurs more than once", r.goType, r.instanceName)})
+		} else {
+			seen[key] = i
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func snapshotRegistrations(regs []*registration) []*registration {
+	secrets := make(map[string]bool)
+	for _, r := range regs {
+		for _, f := range r.fields {
+			if f.IsSecret {
+				secrets[f.Name] = true
+			}
+		}
+	}
+	snapshot := make([]*registration, len(regs))
+	for i, r := range regs {
+		clone := *r
+		clone.fields = slices.Clone(r.fields)
+		for j := range clone.fields {
+			clone.fields[j].IsSecret = secrets[clone.fields[j].Name]
+		}
+		snapshot[i] = &clone
+	}
+	return snapshot
 }

@@ -50,34 +50,21 @@ const (
 	SourceMissing ValueSource = "missing"
 )
 
-// DetailLevel identifies the information available in a final report.
-type DetailLevel string
-
-const (
-	// DetailConfig provides registration outcomes without field information.
-	DetailConfig DetailLevel = "config"
-	// DetailField includes the built-in engine's field-level diagnostics.
-	DetailField DetailLevel = "field"
-)
-
 // LoadReport is a value-free snapshot. Problems never contain error messages or
 // causes. Configs include invalid registrations, whose fields may be unavailable.
 // Successful fields do not imply successful config validation or loading.
 // After a panic, completed stages retain their problems; the interrupted stage
 // may be incomplete.
 type LoadReport struct {
-	// DetailLevel is empty for disabled, not_started and in_progress snapshots.
-	DetailLevel DetailLevel
-	State       LoadState
-	Configs     []ConfigReport
-	Problems    []LoadProblem
+	State    LoadState
+	Configs  []ConfigReport
+	Problems []LoadProblem
 }
 
 // ConfigReport describes one registration, including its resolved name and Go type.
 type ConfigReport struct {
 	InstanceName string
-	Type         string
-	Prefix       string
+	GoType       string
 	Status       ConfigStatus
 	Variables    []VariableReport
 }
@@ -93,6 +80,7 @@ type VariableReport struct {
 // LoadProblem contains only the structural context of a library error.
 // Context is empty when the problem cannot be attributed to one config or field.
 type LoadProblem struct {
+	GoType       string
 	Kind         ErrorKind
 	InstanceName string
 	VariableName string
@@ -173,9 +161,8 @@ func makeLoadReport(registrations []*registration) *LoadReport {
 
 	for i, registration := range registrations {
 		configReport := ConfigReport{
-			InstanceName: registration.name,
-			Type:         registration.typeName,
-			Prefix:       registration.prefix,
+			InstanceName: registration.instanceName,
+			GoType:       registration.goType,
 			Status:       ConfigNotProcessed,
 		}
 
@@ -203,17 +190,6 @@ func makeLoadReport(registrations []*registration) *LoadReport {
 }
 
 func setLoadReportState(report *LoadReport, err error) {
-	if err != ErrLoadPanicked {
-		for _, p := range report.Problems {
-			if len(p.InstanceName) != 0 {
-				for i := range report.Configs {
-					if report.Configs[i].InstanceName == p.InstanceName {
-						report.Configs[i].Status = ConfigFailed
-					}
-				}
-			}
-		}
-	}
 	switch {
 	case err == ErrLoadPanicked:
 		report.State = LoadPanicked
@@ -224,7 +200,6 @@ func setLoadReportState(report *LoadReport, err error) {
 	}
 }
 
-// recordLoadProblems collects library problems without inspecting user causes.
 func recordLoadProblems(report *LoadReport, err error) {
 	switch problem := err.(type) {
 	case *ConfigError:
@@ -233,6 +208,7 @@ func recordLoadProblems(report *LoadReport, err error) {
 		}
 
 		report.Problems = append(report.Problems, LoadProblem{
+			GoType:       problem.GoType,
 			Kind:         problem.Kind,
 			InstanceName: problem.InstanceName,
 			VariableName: problem.VariableName,
@@ -247,7 +223,6 @@ func recordLoadProblems(report *LoadReport, err error) {
 	}
 }
 
-// setConfigReportStatus preserves interruption when cancellation caused the error.
 func setConfigReportStatus(report *ConfigReport, ctx context.Context, err error) {
 	if report == nil {
 		return
