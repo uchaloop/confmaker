@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	secret "github.com/uchaloop/confmaker/v3/internal/testsecret"
+	"github.com/uchaloop/secret/v2"
 )
 
 func (k floatStructKey) MarshalText() ([]byte, error) {

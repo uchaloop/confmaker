@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	secret "github.com/uchaloop/confmaker/v3/internal/testsecret"
+	"github.com/uchaloop/secret/v2"
 )
 
 func TestPointerToSecretIsMasked(t *testing.T) {

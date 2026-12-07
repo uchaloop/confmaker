@@ -92,7 +92,7 @@ func TestWriteManifestMarkdown(t *testing.T) {
 
 	for _, text := range []string{
 		"## `confexport.envExampleConfig` (`app`)\n", "Required, non-empty", "API address<br>Use the staging endpoint",
-		"| `APP_TOKEN` | `Token` | `testsecret.Secret` | Required | Yes | — |",
+		"| `APP_TOKEN` | `Token` | `secret.Secret` | Required | Yes | — |",
 		"| `APP_COUNT` | `Count` | `int` | Optional | No | — |",
 	} {
 		if !strings.Contains(output.String(), text) {

@@ -237,6 +237,8 @@ Example before publication:
 
 ## Secret integration tests
 
-Keep the runtime package standard-library-only. Use the internal fixture for
-custom sensitivity markers and the published secret type in examples and
-[integration tests](integration/secret/README.md).
+Use `secret.Secret` from `github.com/uchaloop/secret/v2` in tests, benchmarks and
+examples. The runtime package uses only the standard library. Tests in
+[secret_test.go](secret_test.go) also exercise a user-defined `IsSensitive()`
+marker. See the [integration tests](integration/secret/README.md) for cross-registration
+redaction and export coverage.
