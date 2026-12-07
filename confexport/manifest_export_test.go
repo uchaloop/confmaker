@@ -4,13 +4,23 @@ import (
 	"bytes"
 	json "encoding/json/v2"
 	"errors"
-	"fmt"
 	"io"
 	"strings"
 	"testing"
 
-	. "github.com/uchaloop/confmaker/v2"
+	. "github.com/uchaloop/confmaker/v3"
 )
+
+func TestExportPreparedManifest(t *testing.T) {
+	r := ManifestResult{Configs: []ConfigManifest{{InstanceName: "app", Variables: []Variable{{Name: "APP_SECRET", Secret: true, Default: DefaultInfo{State: DefaultRedacted}}}}}}
+	var b bytes.Buffer
+	if err := WriteJSON(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(b.Bytes(), []byte(`"version": 3`)) || !bytes.Contains(b.Bytes(), []byte(`"redacted"`)) {
+		t.Fatal(b.String())
+	}
+}
 
 func TestWriteManifestJSON(t *testing.T) {
 	t.Setenv("APP_HOST", "environment-must-not-appear")
@@ -26,7 +36,7 @@ func TestWriteManifestJSON(t *testing.T) {
 		Version int `json:"version"`
 		Configs []struct {
 			Name      string           `json:"instanceName"`
-			Prefix    string           `json:"prefix"`
+			GoType    string           `json:"goType"`
 			Variables []map[string]any `json:"variables"`
 		} `json:"configs"`
 	}
@@ -34,7 +44,7 @@ func TestWriteManifestJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if document.Version != 2 || len(document.Configs) != 2 || document.Configs[0].Name != "aaa" || document.Configs[1].Prefix != "APP_" {
+	if document.Version != 3 || len(document.Configs) != 2 || document.Configs[0].Name != "aaa" || !strings.HasSuffix(document.Configs[1].GoType, "/confexport.envExampleConfig") {
 		t.Fatalf("document: %+v", document)
 	}
 
@@ -63,7 +73,7 @@ func TestWriteManifestJSON(t *testing.T) {
 		t.Fatal("runtime or secret value exposed")
 	}
 
-	if !strings.HasPrefix(output.String(), "{\n  \"version\": 2,") || !strings.HasSuffix(output.String(), "\n") {
+	if !strings.HasPrefix(output.String(), "{\n  \"version\": 3,") || !strings.HasSuffix(output.String(), "\n") {
 		t.Fatal("formatting")
 	}
 
@@ -81,9 +91,9 @@ func TestWriteManifestMarkdown(t *testing.T) {
 	}
 
 	for _, text := range []string{
-		"## app\n", "Prefix: `APP_`", "Required, non-empty", "API address<br>Use the staging endpoint",
-		"| `APP_TOKEN` | `testsecret.Secret` | Required | Yes | - |",
-		"| `APP_COUNT` | `int` | Optional | No | - |",
+		"## `confexport.envExampleConfig` (`app`)\n", "Required, non-empty", "API address<br>Use the staging endpoint",
+		"| `APP_TOKEN` | `Token` | `testsecret.Secret` | Required | Yes | — |",
+		"| `APP_COUNT` | `Count` | `int` | Optional | No | — |",
 	} {
 		if !strings.Contains(output.String(), text) {
 			t.Fatalf("missing %q:\n%s", text, &output)
@@ -137,32 +147,9 @@ func TestEmptyManifestJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if output.String() != "{\n  \"version\": 2,\n  \"configs\": [],\n  \"problems\": []\n}\n" {
+	if output.String() != "{\n  \"version\": 3,\n  \"configs\": [],\n  \"problems\": []\n}\n" {
 		t.Fatalf("empty manifest: %s", &output)
 	}
-}
-
-func ExampleWriteMarkdown() {
-	loader := makeTestLoader()
-	loader.Register[struct {
-		URL string `env:"URL,notEmpty" envDescription:"Service endpoint"`
-	}]("api")
-	var output bytes.Buffer
-	if err := loader.WriteManifestMarkdown(&output); err != nil {
-		panic(err)
-	}
-
-	fmt.Print(output.String())
-	// Output:
-	// # Configuration manifest
-	//
-	// ## api
-	//
-	// Prefix: `API_`
-	//
-	// | ENV | Type | Requirement | Secret | Default | Description |
-	// | --- | --- | --- | --- | --- | --- |
-	// | `API_URL` | `string` | Required, non-empty | No | - | Service endpoint |
 }
 
 func TestManifestExportRetainsSchema(t *testing.T) {
@@ -179,22 +166,6 @@ func TestManifestExportRetainsSchema(t *testing.T) {
 	}
 }
 
-func ExampleWriteJSON() {
-	loader := makeTestLoader()
-	var output bytes.Buffer
-	if err := loader.WriteManifestJSON(&output); err != nil {
-		panic(err)
-	}
-
-	fmt.Print(output.String())
-	// Output:
-	// {
-	//   "version": 2,
-	//   "configs": [],
-	//   "problems": []
-	// }
-}
-
 func TestManifestMarkdownCode(t *testing.T) {
 	for _, value := range []string{"SERVICE_HOST", "SERVICE_", "[]string", "map[string]*int"} {
 		if got := manifestMarkdownCode(value); got != "`"+value+"`" {
@@ -206,5 +177,37 @@ func TestManifestMarkdownCode(t *testing.T) {
 		if got := manifestMarkdownCode(value); got != escapeManifestMarkdownText(value) {
 			t.Fatalf("unsafe identifier %q rendered as %q", value, got)
 		}
+	}
+}
+
+func TestMarkdownRegistrationHeadings(t *testing.T) {
+	const signature = "struct { Limit int `env:\"LIMIT,required\"` }"
+	manifest := ManifestResult{Configs: []ConfigManifest{
+		{GoType: "a.test/config.Options"},
+		{GoType: "b.test/config.Options", InstanceName: "replica"},
+		{GoType: signature, InstanceName: "worker"},
+	}}
+	var out bytes.Buffer
+	if err := WriteMarkdown(&out, manifest); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"## `a.test/config.Options`\n", "## `b.test/config.Options` (`replica`)", "## `struct` (`worker`)\n\n```go\n" + signature + "\n```"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q in %s", want, &out)
+		}
+	}
+}
+
+func TestMarkdownUsesDeclaredPackageName(t *testing.T) {
+	manifest, err := Manifest[Variable]("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := WriteMarkdown(&out, manifest); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "## `confmaker.Variable`\n") {
+		t.Fatal(out.String())
 	}
 }

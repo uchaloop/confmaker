@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"reflect"
 	"slices"
 	"sync"
@@ -37,7 +36,6 @@ type Loader struct {
 	report        LoadReport
 }
 
-// loaderState tracks registration, loading and completion.
 type loaderState int
 
 const (
@@ -50,19 +48,16 @@ const (
 // panic itself propagates from the Load call that ran it.
 var ErrLoadPanicked = errors.New("configuration loading panicked")
 
-// registration holds a compiled config or its declaration error.
 type registration struct {
 	descriptor
-	typeName   string
-	name       string
-	err        error
-	fill       func(context.Context, any, environment, *ConfigReport, *LoadReport) error
-	fillEngine func(context.Context, Engine, any) error
+	err      error
+	fill     func(context.Context, any, []fieldSpec, environment, *ConfigReport, *LoadReport) error
+	rootType reflect.Type
 }
 
 // MakeLoader returns an empty [Loader]. opts configure the whole load: [WithEnv],
-// [AllowUnknown], [WithDiagnostics] and [WithDiagnosticHandler].
-// WithEngine selects a custom backend. A nil option is reported by [Loader.Load].
+// [WithDiagnostics] and [WithDiagnosticHandler].
+// A nil option is reported by [Loader.Load].
 func MakeLoader(opts ...LoaderOption) *Loader {
 	l := &Loader{}
 	for _, opt := range opts {
@@ -86,24 +81,15 @@ func MakeLoader(opts ...LoaderOption) *Loader {
 }
 
 // Register registers a struct config of type T and returns its [Handle].
-// Custom engines require a nonempty unique name and do not call EnvPrefix.
-// With the built-in engine, T may implement EnvPrefix() string on a value or
-// pointer receiver. The method runs on a fresh zero value during registration,
-// before defaults, and must be deterministic and safe for concurrent calls.
-// Panics propagate and the registration is not added.
-// An empty name derives identity from the lowercase prefix without its final
-// underscore. Otherwise the normalized name prefix is prepended, unless it
-// exactly equals the type prefix. Without the method, explicit names retain
-// their existing prefixes. WithPrefix overrides the complete ENV prefix;
-// a named override does not call EnvPrefix.
+// Names are optional and unique per Go type. A named registration derives its
+// default ENV prefix from its name. WithPrefix overrides this prefix.
 // Names contain lowercase letters, digits, _ - . and start/end with a letter or digit.
 //
-// An invalid registration, such as a missing name without a type prefix or a bad tag, is reported by
+// An invalid registration, such as a bad tag, is reported by
 // [Loader.Load] or [Loader.Manifest]. Once Load has started, Register
 // registers nothing and calls no method of T; the handle's Value returns
 // [ErrRegisteredAfterLoad].
 func (l *Loader) Register[T any](name string, opts ...ConfigOption) *Handle[T] {
-	// A late registration runs no user code.
 	l.mu.Lock()
 	isOpen := l.state == registrationOpen
 	l.mu.Unlock()
@@ -112,52 +98,23 @@ func (l *Loader) Register[T any](name string, opts ...ConfigOption) *Handle[T] {
 		return &Handle[T]{err: ErrRegisteredAfterLoad}
 	}
 
-	// Resolve the registration without holding the lock.
-	r := &registration{typeName: reflect.TypeFor[T]().String(), name: name}
-	if l.env.isEngineSet {
-		r.descriptor, r.err = makeEngineDescriptor[T](name, opts)
-	} else {
-		r.descriptor, r.err = makeDescriptor[T](name, opts)
-	}
-	if len(r.instanceName) != 0 {
-		name = r.instanceName
-		r.name = name
-	}
-	// Handles, including copies, share typed storage. Value exposes it only
-	// after Load publishes completion under the loader mutex.
+	r := &registration{rootType: reflect.TypeFor[T]()}
+	r.descriptor, r.err = makeDescriptor[T](name, opts)
+	r.err = attributeType(r.goType, r.err)
 	value := new(T)
 	if r.err == nil {
-		r.fillEngine = func(ctx context.Context, engine Engine, target any) error {
-			cfg := target.(*T)
-			if err := engine.Load(ctx, LoadRequest{Name: name, Target: cfg}); err != nil {
-				return fmt.Errorf("config %q: %w", name, err)
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if v, isOK := any(cfg).(interface{ Validate() error }); isOK {
-				if err := v.Validate(); err != nil {
-					return wrapConfigError(name, makeConfigError(
-						ErrorValidation,
-						"",
-						"",
-						err,
-					))
-				}
-			}
-			*value = *cfg
-			return nil
-		}
-		r.fill = func(ctx context.Context, defaults any, env environment, report *ConfigReport, loadReport *LoadReport) error {
+		r.fill = func(ctx context.Context, defaults any, fields []fieldSpec, env environment, report *ConfigReport, loadReport *LoadReport) error {
 			cfg := defaults.(*T)
 			var onPanic func(error)
 			if loadReport != nil {
-				onPanic = func(err error) { recordLoadProblems(loadReport, wrapConfigError(r.instanceName, err)) }
+				onPanic = func(err error) {
+					recordLoadProblems(loadReport, attributeType(r.goType, wrapConfigError(r.instanceName, err)))
+				}
 			}
 			if err := applyAndValidateContext(
 				ctx,
 				cfg,
-				r.fields,
+				fields,
 				r.instanceName,
 				env,
 				report,
@@ -175,7 +132,6 @@ func (l *Loader) Register[T any](name string, opts ...ConfigOption) *Handle[T] {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	// Load may have started while the registration was resolved.
 	if l.state != registrationOpen {
 		return &Handle[T]{err: ErrRegisteredAfterLoad}
 	}
@@ -185,11 +141,11 @@ func (l *Loader) Register[T any](name string, opts ...ConfigOption) *Handle[T] {
 	return &Handle[T]{loader: l, value: value, name: name}
 }
 
-// Load loads every registered config and returns every problem as one error:
-// invalid options and registrations, conflicts between registrations, unknown
-// variables, variables that did not parse, and the Validate errors of every
-// config whose variables parsed. The steps are listed in the package
-// documentation.
+// Load checks loader options, registration declarations and conflicts together.
+// Any error at this stage stops loading before ENV lookup, SetDefaults, decoding
+// or Validate. With valid declarations, Load collects field errors and runs
+// Validate for each configuration whose fields decoded successfully.
+// A configured diagnostic handler receives the final report on success or error.
 //
 // Load runs once. Calling it again returns the same error, or nil, without
 // reading the environment again; a call made while another goroutine loads waits
@@ -237,17 +193,11 @@ func (l *Loader) LoadContext(ctx context.Context) error {
 	registrations := slices.Clone(l.registrations)
 	l.mu.Unlock()
 
+	registrations = snapshotRegistrations(registrations)
 	sortRegistrations(registrations)
 	var report *LoadReport
 	if l.env.isDiagnosticsEnabled {
 		report = makeLoadReport(registrations)
-		report.DetailLevel = DetailField
-		if l.env.isEngineSet {
-			report.DetailLevel = DetailConfig
-		}
-		l.mu.Lock()
-		l.report = LoadReport{State: LoadInProgress}
-		l.mu.Unlock()
 	}
 
 	err := ErrLoadPanicked
@@ -273,22 +223,17 @@ func (l *Loader) LoadContext(ctx context.Context) error {
 	}()
 
 	err = l.load(ctx, registrations, report)
-	if ctx.Err() != nil {
-		err = errors.Join(err, ctx.Err())
+	if cause := ctx.Err(); cause != nil && !errors.Is(err, cause) {
+		err = errors.Join(err, cause)
 	}
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return err
 }
 
 // Load loads one config of type T, as a [Loader] with a single registration would.
-// An empty name uses the type prefix as described by Loader.Register. Options include
-// [ConfigOption] ([WithPrefix]) and [LoaderOption]
-// ([WithEnv], [AllowUnknown], [WithDiagnostics],
-// [WithDiagnosticHandler]). Unknown variables are looked for under
-// T's own prefix only. On error it returns the zero T.
+// By default, an empty name reads base ENV keys and a nonempty name supplies
+// the instance prefix. [WithPrefix] overrides the prefix in either case.
+// Only declared keys are read.
+// On error Load returns the zero T.
 //
 //	cfg, err := confmaker.Load[store.Config]("store")
 //	cfg, err := confmaker.Load[store.Config]("replica", confmaker.WithEnv(vars))
@@ -311,7 +256,6 @@ func LoadContext[T any](ctx context.Context, name string, opts ...LoadOption) (T
 		case LoaderOption:
 			envOpts = append(envOpts, opt)
 		default:
-			// Only nil gets here: the kinds are sealed. MakeLoader reports it.
 			envOpts = append(envOpts, nil)
 		}
 	}
@@ -337,9 +281,7 @@ type Handle[T any] struct {
 	err    error
 }
 
-// Name returns the resolved registration name: either the explicit name or the
-// name derived from EnvPrefix when registration omitted it. It reads no ENV and
-// does not start loading.
+// Name returns the original registration name, including an empty name.
 // A nil or zero handle has no name.
 func (h *Handle[T]) Name() string {
 	if h == nil {
@@ -386,12 +328,7 @@ func (h *Handle[T]) Value() (T, error) {
 	return *h.value, nil
 }
 
-// load processes valid registrations and accumulates errors. Conflicts stop the
-// load before defaults; other errors do not prevent checking remaining configs.
 func (l *Loader) load(ctx context.Context, registrations []*registration, report *LoadReport) error {
-	if l.env.isEngineSet {
-		return l.loadEngine(ctx, registrations, report)
-	}
 	var errs []error
 	if report != nil {
 		defer func() {
@@ -414,86 +351,52 @@ func (l *Loader) load(ctx context.Context, registrations []*registration, report
 		))
 	}
 
-	if err := checkIdentityConflicts(registrations); err != nil {
-		for _, r := range registrations {
-			if r.err != nil {
-				errs = append(errs, r.err)
-			}
-		}
-		errs = append(errs, err)
-		return errors.Join(errs...)
-	}
-	readyIndices := make([]int, 0, len(registrations))
-	for index, registration := range registrations {
-		if registration.err != nil {
-			errs = append(errs, registration.err)
-
-			continue
-		}
-
-		readyIndices = append(readyIndices, index)
-	}
-
-	descriptors := make([]descriptor, len(readyIndices))
-	for i, index := range readyIndices {
-		descriptors[i] = registrations[index].descriptor
-	}
-
-	known, err := checkRegistrations(descriptors)
-	if err != nil {
-		errs = append(errs, err)
-
+	errs = appendRegistrationErrors(errs, registrations, report)
+	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
 
 	env := l.env.env
 	if env == nil {
-		env = osEnvironment()
+		env = osEnvironment(registrations)
 	}
 
-	configs := make([]any, len(readyIndices))
-	for i, index := range readyIndices {
+	configs := make([]any, len(registrations))
+	for i, registration := range registrations {
 		if ctx.Err() != nil {
-			return errors.Join(append(errs, ctx.Err())...)
+			return errors.Join(errs...)
 		}
 		if report != nil {
-			report.Configs[index].Status = ConfigInterrupted
+			report.Configs[i].Status = ConfigInterrupted
 		}
-		configs[i] = registrations[index].defaults()
+		configs[i] = registration.defaults()
 		if ctx.Err() != nil {
-			return errors.Join(append(errs, ctx.Err())...)
+			return errors.Join(errs...)
 		}
 		if report != nil {
-			report.Configs[index].Status = ConfigNotProcessed
+			report.Configs[i].Status = ConfigNotProcessed
 		}
 	}
 
-	if err := checkUnknown(
-		descriptors,
-		known,
-		l.env.allowed,
-		env,
-	); err != nil {
-		errs = append(errs, err)
-	}
-
-	for i, index := range readyIndices {
+	for i, registration := range registrations {
 		if ctx.Err() != nil {
-			return errors.Join(append(errs, ctx.Err())...)
+			return errors.Join(errs...)
 		}
 		var configReport *ConfigReport
 		if report != nil {
-			configReport = &report.Configs[index]
+			configReport = &report.Configs[i]
 			configReport.Status = ConfigInterrupted
 		}
 
-		err := registrations[index].fill(
+		err := registration.fill(
 			ctx,
 			configs[i],
+			registration.fields,
 			env,
 			configReport,
 			report,
 		)
+		err = attributeType(registration.goType, err)
 		setConfigReportStatus(configReport, ctx, err)
 
 		if err != nil {
@@ -504,16 +407,12 @@ func (l *Loader) load(ctx context.Context, registrations []*registration, report
 	return errors.Join(errs...)
 }
 
-// sortRegistrations orders a private snapshot without changing registration order.
 func sortRegistrations(registrations []*registration) {
-	// Sort every registration, failed ones included, so the report does not
-	// depend on the order of Register calls. The errors themselves are kept as they
-	// are for errors.Is and errors.As.
 	slices.SortStableFunc(registrations, func(a, b *registration) int {
 		return cmp.Or(
 			cmp.Compare(a.instanceName, b.instanceName),
 			cmp.Compare(a.prefix, b.prefix),
-			cmp.Compare(a.typeName, b.typeName),
+			cmp.Compare(a.goType, b.goType),
 			cmp.Compare(errorText(a.err), errorText(b.err)),
 		)
 	})
@@ -533,7 +432,6 @@ func setDefaults[T any](cfg *T) {
 	}
 }
 
-// makeDefaults creates a fresh configuration when loading or rendering defaults.
 func makeDefaults[T any]() any {
 	cfg := new(T)
 	setDefaults(cfg)

@@ -38,8 +38,8 @@ func TestLoadDoesNotRenderDefaults(t *testing.T) {
 
 func TestPointerMarshalerInMapRoundTrips(t *testing.T) {
 	original := map[pointerMarshaled]pointerMarshaled{{n: 7}: {n: 9}}
-	raw, err := renderValue(reflect.ValueOf(original), ",", ":")
-	if err != nil || raw != "7:9" {
+	raw, err := renderJSON(reflect.ValueOf(original))
+	if err != nil || raw != `{"7":"9"}` {
 		t.Fatalf("render: %q, %v", raw, err)
 	}
 
@@ -51,7 +51,7 @@ func TestPointerMarshalerInMapRoundTrips(t *testing.T) {
 
 func TestRenderingUsesScalarSyntaxNotStringer(t *testing.T) {
 	original := displayInt(42)
-	raw, err := renderValue(reflect.ValueOf(original), ",", ":")
+	raw, err := renderValue(reflect.ValueOf(original))
 	if err != nil || raw != "42" {
 		t.Fatalf("render: %q, %v", raw, err)
 	}
@@ -62,86 +62,12 @@ func TestRenderingUsesScalarSyntaxNotStringer(t *testing.T) {
 	}
 }
 
-func TestAmbiguousCollectionDefaultsAreRejected(t *testing.T) {
-	cases := []struct {
-		name          string
-		value         any
-		separator, kv string
-	}{
-		{"slice separator", []string{"a,b", "c"}, ",", ":"},
-		{"single empty", []string{""}, ",", ":"},
-		{"overlap", []string{"a", "b"}, "aa", ":"},
-		{"map entry separator", map[string]string{"a": "b,c"}, ",", ":"},
-		{"map key separator", map[string]string{"a:b": "c"}, ",", ":"},
-		{"map whitespace", map[string]string{"a": " b"}, ",", ":"},
-		{"overlapping separators", map[string]string{"a": "b"}, ":", ":"},
-		{"nil slice pointer", []*int{nil}, ",", ":"},
-		{"nil map pointer", map[string]*int{"a": nil}, ",", ":"},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if raw, err := renderValue(reflect.ValueOf(tc.value), tc.separator, tc.kv); err == nil {
-				t.Fatalf("ambiguous default accepted: %q", raw)
-			}
-		})
-	}
-}
-
-func TestCollectionDefaultsRoundTrip(t *testing.T) {
-	cases := []struct {
-		value         any
-		separator, kv string
-	}{
-		{[]string{}, ",", ":"},
-		{[]string{"", ""}, ",", ":"},
-		{[]string{"a,b", "c"}, ";", ":"},
-		{map[string]string{"url": "https://example.test", "empty": ""}, ",", ":"},
-		{map[string]int{"basic": 1, "pro": 9}, "|", "="},
-	}
-
-	for _, tc := range cases {
-		value := reflect.ValueOf(tc.value)
-		raw, err := renderValue(value, tc.separator, tc.kv)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		parse, err := fieldParser(value.Type(), tc.separator, tc.kv)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		parsed := reflect.New(value.Type()).Elem()
-		if err := parse(parsed, raw); err != nil {
-			t.Fatal(err)
-		}
-
-		if !reflect.DeepEqual(tc.value, parsed.Interface()) {
-			t.Fatalf("round trip through %q: %v != %v", raw, tc.value, parsed.Interface())
-		}
-	}
-}
-
-type ambiguousDefaults struct {
-	Items []string `env:"ITEMS"`
-}
-
-func (c *ambiguousDefaults) SetDefaults() { c.Items = []string{"a,b"} }
-
-func TestManifestRejectsAmbiguousDefaultWithContext(t *testing.T) {
-	r, err := Manifest[ambiguousDefaults]("app", IncludeDefaults())
-	if err != nil || len(r.Problems) != 1 || r.Problems[0].FieldPath != "Items" || r.Problems[0].VariableName != "APP_ITEMS" {
-		t.Fatalf("%+v %v", r, err)
-	}
-}
-
 type encodeOnlyInt int
 
 func (encodeOnlyInt) MarshalText() ([]byte, error) { return []byte("not an integer"), nil }
 
 func TestMarshalOnlyScalarUsesItsParserSyntax(t *testing.T) {
-	raw, err := renderValue(reflect.ValueOf(encodeOnlyInt(7)), ",", ":")
+	raw, err := renderValue(reflect.ValueOf(encodeOnlyInt(7)))
 	if err != nil || raw != "7" {
 		t.Fatalf("render: %q, %v", raw, err)
 	}
@@ -164,7 +90,7 @@ func (duplicateTextKey) MarshalText() ([]byte, error) { return []byte("same"), n
 
 func TestDuplicateEncodedMapKeysAreRejected(t *testing.T) {
 	value := map[duplicateTextKey]string{1: "a", 2: "b"}
-	if _, err := renderValue(reflect.ValueOf(value), ",", ":"); err == nil || !strings.Contains(err.Error(), "duplicate") {
+	if _, err := renderJSON(reflect.ValueOf(value)); err == nil || !strings.Contains(err.Error(), "duplicate") {
 		t.Fatalf("duplicate map text: %v", err)
 	}
 }
@@ -179,12 +105,9 @@ func TestManifestAggregatesMarshalErrors(t *testing.T) {
 	}
 }
 
-// TestDefaultsRenderForCollections covers what a generated .env.example carries
-// for the composite types: the text has to be something the variable could
-// carry back.
 func TestDefaultsRenderForCollections(t *testing.T) {
 	type config struct {
-		Brokers []string          `env:"BROKERS" envSeparator:";"`
+		Brokers []string          `env:"BROKERS"`
 		Tiers   map[string]int    `env:"TIERS"`
 		Timeout *time.Duration    `env:"TIMEOUT"`
 		Absent  *int              `env:"ABSENT"`
@@ -197,7 +120,7 @@ func TestDefaultsRenderForCollections(t *testing.T) {
 	timeout := 30 * time.Second
 	cfg.Timeout = &timeout
 
-	bindings, err := compileSchema(reflect.TypeFor[config](), "CONFXAPP_")
+	bindings, err := compileSchema(reflect.TypeFor[config](), "CONFXAPP_", false)
 	if err != nil {
 		t.Fatalf("bind: %v", err)
 	}
@@ -217,8 +140,8 @@ func TestDefaultsRenderForCollections(t *testing.T) {
 	}
 
 	want := map[string]string{
-		"CONFXAPP_BROKERS": "a:9092;b:9092",
-		"CONFXAPP_TIERS":   "basic:1,pro:9",
+		"CONFXAPP_BROKERS": `["a:9092","b:9092"]`,
+		"CONFXAPP_TIERS":   `{"basic":1,"pro":9}`,
 		"CONFXAPP_TIMEOUT": "30s",
 		"CONFXAPP_ABSENT":  "",
 		"CONFXAPP_LABELS":  "",
@@ -228,25 +151,6 @@ func TestDefaultsRenderForCollections(t *testing.T) {
 		if rendered[name] != expected {
 			t.Errorf("%s rendered as %q, want %q", name, rendered[name], expected)
 		}
-	}
-}
-
-func TestCollectionDefaultsRejectNestedNilPointers(t *testing.T) {
-	var inner *string
-	middle := &inner
-	outer := &middle
-	for name, value := range map[string]any{
-		"slice double": []**string{middle, middle},
-		"slice triple": []***string{outer, outer},
-		"map key":      map[**string]string{middle: "value"},
-		"map value":    map[string]***string{"key": outer},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := renderValue(reflect.ValueOf(value), ",", ":")
-			if err == nil || !strings.Contains(err.Error(), "nil pointer") {
-				t.Fatalf("expected unrepresentable nil pointer, got %v", err)
-			}
-		})
 	}
 }
 
@@ -265,37 +169,5 @@ func TestNestedPointerDefaultsRejectedBeforeLoad(t *testing.T) {
 	_, err := Load[nestedNilDefaultConfig]("app", WithEnv(nil))
 	if p := ConfigErrors(err); len(p) != 2 || p[0].Kind != ErrorDeclaration || p[1].Kind != ErrorDeclaration {
 		t.Fatalf("expected declaration errors: %v", err)
-	}
-}
-
-func TestCollectionDefaultsWithNonNilPointerChainsRoundTrip(t *testing.T) {
-	value := "hello"
-	inner := &value
-	middle := &inner
-	outer := &middle
-	original := struct {
-		Items  []***string          `env:"ITEMS"`
-		Values map[string]***string `env:"VALUES"`
-	}{[]***string{outer}, map[string]***string{"key": outer}}
-	for _, collection := range []any{original.Items, original.Values} {
-		source := reflect.ValueOf(collection)
-		raw, err := renderValue(source, ",", ":")
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		parse, err := fieldParser(source.Type(), ",", ":")
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		target := reflect.New(source.Type()).Elem()
-		if err := parse(target, raw); err != nil {
-			t.Fatal(err)
-		}
-
-		if !reflect.DeepEqual(collection, target.Interface()) {
-			t.Fatalf("round-trip changed %v", collection)
-		}
 	}
 }

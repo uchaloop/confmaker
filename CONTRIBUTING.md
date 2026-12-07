@@ -31,29 +31,28 @@ stages; they are not separate APIs or layers requiring additional abstractions.
 | [doc.go](doc.go) | Package overview and public usage contracts. |
 | [loader.go](loader.go) | Registration, handles, load lifecycle, default construction and publication. |
 | [options.go](options.go) | Loader settings, configuration names and ENV prefixes. |
-| [schema.go](schema.go) | Descriptors, field discovery, tags, supported types and sensitivity markers. |
+| [schema.go](schema.go) | Field and tag discovery, supported types, registration errors, identity conflicts and shared-key sensitivity. |
 | [env.go](env.go) | ENV snapshots, field assignment and configuration validation callbacks. |
 | [codec.go](codec.go) | Plain and text codecs, field codec selection and default rendering. |
 | [json.go](json.go) | JSON codecs, shape hints and JSON-specific checks. |
-| [validation.go](validation.go) | Registration conflicts, unknown variables and typo suggestions. |
 | [manifest.go](manifest.go) | Manifest schema, inspection and default evaluation. |
 | [diagnostics.go](diagnostics.go) | Load reports and diagnostic publication. |
 | [error.go](error.go) | Error categories, wrapping and safe parse-error descriptions. |
-| [engine.go](engine.go) | Custom engine contract and execution. |
 
 Start with `doc.go`, then follow `loader.go` -> `schema.go` -> `env.go` ->
 `codec.go` / `json.go`. Read `manifest.go` and `diagnostics.go` for inspection
-and reporting, and `engine.go` for the optional custom engine path.
+and reporting.
 
-Tests are grouped by behavior alongside these files. `codec_text_test.go`,
+Tests are grouped by behavior. [env_test.go](env_test.go) covers ENV snapshots, declared and ignored keys, and shared fields across registrations. `codec_text_test.go`,
 `codec_render_test.go` and `json_render_test.go` cover custom codecs and rendering;
 `secret_test.go` covers sensitivity. Loader lifecycle, cancellation and manifest
 checks stay in separate test files. Shared manifest helpers live at the end of
 `manifest_test.go`; benchmarks and fuzz targets have their own files.
 
-`confcli` and `confexport` remain separate public packages. `integration/secret`
-and `examples/engines` are separate modules and require their own checks; the
-root `go test ./...` does not include them.
+The public package [confcli](confcli/describe.go) documents and implements the describe flag.
+[confexport/example_test.go](confexport/example_test.go) shows how to write ENV,
+JSON and Markdown from a prepared manifest using the public API.
+[confexport/manifest_export_test.go](confexport/manifest_export_test.go) covers prepared manifests and JSON and Markdown output. The root test suite includes `integration/secret`.
 
 ## Branches
 
@@ -169,7 +168,7 @@ available after a successful upload for `main`.
 
 ## Public naming exceptions
 
-The existing v2 API explicitly retains `Variable.Required`, `Variable.NotEmpty`,
+The v3 API explicitly retains `Variable.Required`, `Variable.NotEmpty`,
 `Variable.Secret`, `Handle.BelongsTo` and `confcli.DescribeFlag.Requested` as
 exceptions to the boolean `Is` prefix convention. Do not rename these members
 or add duplicate aliases solely for style. Preserve ENV tags and JSON field names.
@@ -227,7 +226,7 @@ Example before publication:
 
 ### Added
 
-- Added support for application-provided configuration engines.
+- Added support for shared ENV fields.
 
 ### Changed
 
@@ -236,17 +235,8 @@ Example before publication:
 [2.0.0]: https://github.com/uchaloop/confmaker/compare/v1.0.1...HEAD
 ```
 
-## Integration module
+## Secret integration tests
 
-Core tests must not import external secret packages. Use the internal test fixture
-for the structural sensitivity contract. Real secret compatibility tests live in
-`integration/secret`; see its README for commands. Its relative core replacement
-is intentional and must not be added to the root module.
-
-## Engine examples
-
-`examples/engines` is a separate module with pinned third-party dependencies.
-Run its build, vet and race tests with `GOWORK=off` when changing adapters or the
-engine contract. The root test pattern skips it. Keep adapters application-local,
-use `make…` constructors and explicit source snapshots, and document native decoder
-semantics rather than promising the built-in engine's behavior.
+Keep the runtime package standard-library-only. Use the internal fixture for
+custom sensitivity markers and the published secret type in examples and
+[integration tests](integration/secret/README.md).

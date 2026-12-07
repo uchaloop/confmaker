@@ -1,19 +1,16 @@
 package confmaker
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	secret "github.com/uchaloop/confmaker/v2/internal/testsecret"
+	secret "github.com/uchaloop/confmaker/v3/internal/testsecret"
 )
 
-// benchPool and benchConfig are the shape of a real infrastructure config: a
-// required host, a secret, a slice, a map, and a nested struct under its own
-// prefix. Thirteen variables represent one library instance, and a
-// service builds a handful of instances at startup.
 type benchPool struct {
 	MaxConns        int32         `env:"MAX_CONNS"`
 	MinConns        int32         `env:"MIN_CONNS"`
@@ -24,14 +21,14 @@ type benchPool struct {
 }
 
 type benchConfig struct {
-	Host     string            `env:"HOST,notEmpty"`
-	Database string            `env:"DATABASE,notEmpty"`
+	Host     string            `env:"HOST,nonempty"`
+	Database string            `env:"DATABASE,nonempty"`
 	User     string            `env:"USER"`
 	Password secret.Secret     `env:"PASSWORD"`
 	AppName  string            `env:"APP_NAME"`
 	Brokers  []string          `env:"BROKERS"`
 	Labels   map[string]string `env:"LABELS"`
-	Pool     benchPool         `envPrefix:"POOL_"`
+	Pool     benchPool         `env:"prefix=POOL_"`
 }
 
 func (c *benchConfig) SetDefaults() {
@@ -40,9 +37,6 @@ func (c *benchConfig) SetDefaults() {
 	c.Pool.MaxConnLifetime = time.Hour
 }
 
-// BenchmarkManifest is what Manifest costs for one instance: compiling the
-// schema, calling SetDefaults and rendering every default as ENV text. Loading
-// does not render defaults, so this is not the cost of loading.
 func BenchmarkManifest(b *testing.B) {
 	b.ReportAllocs()
 
@@ -53,9 +47,6 @@ func BenchmarkManifest(b *testing.B) {
 	}
 }
 
-// BenchmarkLoadOne loads one instance: "compiled" applies the environment with a
-// prepared schema, "load" is the whole Load call. Scenarios separate defaults,
-// a populated environment and the missing-required path.
 func BenchmarkLoadOne(b *testing.B) {
 	for _, scenario := range []string{"defaults", "populated", "missing-required"} {
 		b.Run(scenario, func(b *testing.B) {
@@ -69,7 +60,7 @@ func BenchmarkLoadOne(b *testing.B) {
 				addBenchEnv(env, "CONFXBENCH_")
 			}
 
-			fields, err := compileSchema(reflect.TypeFor[benchConfig](), "CONFXBENCH_")
+			fields, err := compileSchema(reflect.TypeFor[benchConfig](), "CONFXBENCH_", false)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -82,7 +73,7 @@ func BenchmarkLoadOne(b *testing.B) {
 						var err error
 						if mode == "compiled" {
 							setDefaults(&cfg)
-							err = applyAndValidate(&cfg, fields, "confxbench", env, nil, nil)
+							err = applyAndValidateContext(context.Background(), &cfg, fields, "confxbench", env, nil, nil)
 						} else {
 							cfg, err = Load[benchConfig]("confxbench", WithEnv(env))
 						}
@@ -101,12 +92,11 @@ func BenchmarkLoadOne(b *testing.B) {
 	}
 }
 
-// addBenchEnv adds every variable a benchConfig reads under prefix to env.
 func addBenchEnv(env map[string]string, prefix string) {
 	for name, value := range map[string]string{
 		"HOST": "localhost", "DATABASE": "test",
 		"USER": "app", "PASSWORD": "benchmark-secret", "APP_NAME": "worker",
-		"BROKERS": "a:9092,b:9092,c:9092", "LABELS": "env:test,team:core",
+		"BROKERS": `["a:9092","b:9092","c:9092"]`, "LABELS": `{"env":"test","team":"core"}`,
 		"POOL_MAX_CONNS": "20", "POOL_MIN_CONNS": "2", "POOL_MIN_IDLE_CONNS": "1",
 		"POOL_MAX_CONN_LIFETIME": "1h", "POOL_MAX_CONN_IDLE_TIME": "5m", "POOL_HEALTH_PERIOD": "30s",
 	} {
@@ -114,12 +104,6 @@ func addBenchEnv(env map[string]string, prefix string) {
 	}
 }
 
-// BenchmarkLoader measures six populated instances in one Loader, the handful a
-// service builds at startup. "register" is MakeLoader and the Register calls alone:
-// resolving names and compiling schemas. "register+load" adds the environment
-// snapshot, the unknown-variable check and every load; confx's
-// BenchmarkModuleStart runs the same configs and environment inside an Fx
-// application. BenchmarkLoadOne/*/compiled is one load with a prepared schema.
 func BenchmarkLoader(b *testing.B) {
 	const instances = 6
 
@@ -156,37 +140,15 @@ func BenchmarkLoader(b *testing.B) {
 	})
 }
 
-// BenchmarkHint is the suggestion one unknown variable costs, against the
-// variables a service of six instances declares. It runs on the failing path
-// only, which is why the scan is bounded rather than fast.
-func BenchmarkHint(b *testing.B) {
-	known := make(map[string]string, 120)
-
-	for instance := range 6 {
-		for variable := range 20 {
-			known[fmt.Sprintf("CONFXINST%d_VARIABLE_NUMBER_%d", instance, variable)] = "inst"
-		}
-	}
-
-	b.ReportAllocs()
-
-	for b.Loop() {
-		if got := hint("CONFXINST3_VARIABLE_NUMBRE_7", known); len(got) == 0 {
-			b.Fatal("no suggestion for a one-edit typo")
-		}
-	}
-}
-
-// BenchmarkMapField parses a map variable of twenty entries.
 func BenchmarkMapField(b *testing.B) {
 	parts := make([]string, 20)
 	for i := range parts {
-		parts[i] = fmt.Sprintf("label_%d:value_%d", i, i)
+		parts[i] = fmt.Sprintf(`"label_%d":"value_%d"`, i, i)
 	}
 
-	raw := strings.Join(parts, ",")
+	raw := "{" + strings.Join(parts, ",") + "}"
 
-	parse, err := fieldParser(reflect.TypeFor[map[string]string](), defaultSeparator, defaultKeyValSeparator)
+	parse, err := jsonParser(reflect.TypeFor[map[string]string]())
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -200,7 +162,6 @@ func BenchmarkMapField(b *testing.B) {
 	}
 }
 
-// BenchmarkLoadDiagnostics measures registration and loading with each report mode.
 func BenchmarkLoadDiagnostics(b *testing.B) {
 	for _, count := range []int{1, 8} {
 		for _, mode := range []string{"disabled", "receiver", "handler", "both"} {

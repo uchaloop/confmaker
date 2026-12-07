@@ -4,13 +4,12 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/uchaloop/confmaker/v2"
+	"github.com/uchaloop/confmaker/v3"
+	"github.com/uchaloop/secret/v2"
 )
 
-// StoreConfig is the kind of config a library declares: plain fields, env tags,
-// and no knowledge of where the values come from.
 type StoreConfig struct {
-	Host    string        `env:"HOST,notEmpty"`
+	Host    string        `env:"HOST,nonempty"`
 	Timeout time.Duration `env:"TIMEOUT"`
 }
 
@@ -44,20 +43,18 @@ func ExampleLoad() {
 	// db:5432 30s
 }
 
-// One error reports every problem, with a suggestion for a misspelled variable.
-// Validate would refuse the zero timeout, but it does not run while a variable of
-// the config is missing: its report comes once the host is fixed.
+// Only declared ENV keys are read. The misspelling leaves STORE_HOST absent.
 func ExampleLoad_errors() {
 	_, err := confmaker.Load[StoreConfig]("store", confmaker.WithEnv(map[string]string{
 		"STORE_HSOT":    "db:5432",
 		"STORE_TIMEOUT": "0s",
 	}))
 
-	fmt.Println(err)
+	problem := confmaker.ConfigErrors(err)[0]
+	fmt.Println(problem.Kind, problem.VariableName)
 
 	// Output:
-	// unknown configuration variable "STORE_HSOT" (did you mean "STORE_HOST"?)
-	// config "store": required variable "STORE_HOST" is not set
+	// required STORE_HOST
 }
 
 // A Loader loads several configs, here two instances of one type, and reports
@@ -68,8 +65,8 @@ func ExampleLoader() {
 		"REPLICA_HOST": "replica:5432",
 	}))
 
-	primary := loader.Register[StoreConfig]("store")   // STORE_*
-	replica := loader.Register[StoreConfig]("replica") // REPLICA_*
+	primary := loader.Register[StoreConfig]("store")
+	replica := loader.Register[StoreConfig]("replica")
 
 	if err := loader.Load(); err != nil {
 		fmt.Println(err)
@@ -155,17 +152,17 @@ func ExampleLoader_Manifest() {
 	}
 
 	for _, config := range configs.Configs {
-		fmt.Println(config.InstanceName, config.Prefix)
+		fmt.Println(config.InstanceName)
 		for _, variable := range config.Variables {
 			fmt.Printf("%s=%s\n", variable.Name, variable.Default.Text)
 		}
 	}
 
 	// Output:
-	// replica REPLICA_STORE_
+	// replica
 	// REPLICA_STORE_HOST=
 	// REPLICA_STORE_TIMEOUT=30s
-	// store STORE_
+	// store
 	// STORE_HOST=
 	// STORE_TIMEOUT=30s
 }
@@ -186,9 +183,22 @@ func ExampleLoader_Report() {
 	}
 
 	report := loader.Report()
-	fmt.Println(report.State, report.DetailLevel)
+	fmt.Println(report.State, report.Configs[0].InstanceName)
 
 	// Output:
 	// not_started
-	// succeeded field
+	// succeeded store
+}
+
+func ExampleSensitiveValue() {
+	type Config struct {
+		Password secret.Secret `env:"PASSWORD"`
+	}
+	document, err := confmaker.Manifest[Config]("")
+	if err != nil {
+		panic(err)
+	}
+	field := document.Configs[0].Variables[0]
+	fmt.Println(field.Name, field.Secret, field.Default.State)
+	// Output: PASSWORD true redacted
 }

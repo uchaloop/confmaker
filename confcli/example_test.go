@@ -6,8 +6,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/uchaloop/confmaker/v2"
-	"github.com/uchaloop/confmaker/v2/confcli"
+	"github.com/uchaloop/confmaker/v3"
+	"github.com/uchaloop/confmaker/v3/confcli"
 )
 
 func ExampleMakeDescribeFlag() {

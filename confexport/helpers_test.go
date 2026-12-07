@@ -3,7 +3,7 @@ package confexport
 import (
 	"io"
 
-	c "github.com/uchaloop/confmaker/v2"
+	c "github.com/uchaloop/confmaker/v3"
 )
 
 type testLoader struct{ *c.Loader }

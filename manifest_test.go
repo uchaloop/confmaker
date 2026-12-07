@@ -6,29 +6,24 @@ import (
 	"testing"
 	"time"
 
-	secret "github.com/uchaloop/confmaker/v2/internal/testsecret"
+	secret "github.com/uchaloop/confmaker/v3/internal/testsecret"
 )
 
-// manifestConfig covers what a generator has to render: a plain field, a nested
-// struct, a field with a default, and a required secret.
 type manifestConfig struct {
 	Host string `env:"HOST"`
 	Pool struct {
 		MaxConns int32 `env:"MAX_CONNS"`
-	} `envPrefix:"POOL_"`
+	} `env:"prefix=POOL_"`
 	Timeout  time.Duration `env:"TIMEOUT"`
 	Labels   map[string]string
 	Password secret.Secret `env:"PASSWORD,required"`
 }
 
-// SetDefaults is where this config's defaults live, so code and tests see the
-// same values the environment starts from.
 func (c *manifestConfig) SetDefaults() {
 	c.Pool.MaxConns = 2
 	c.Timeout = 30 * time.Second
 }
 
-// manifested is Manifest for a declaration the test expects to be valid.
 func manifested[T any](t *testing.T, name string, opts ...ConfigOption) []Variable {
 	t.Helper()
 
@@ -40,8 +35,6 @@ func manifested[T any](t *testing.T, name string, opts ...ConfigOption) []Variab
 	return variables
 }
 
-// bindError returns the error a T's declaration produces, failing when it binds
-// cleanly.
 func bindError[T any](t *testing.T) error {
 	t.Helper()
 
@@ -95,8 +88,6 @@ func TestManifestReportsFieldMetadata(t *testing.T) {
 		t.Errorf("type = %q, want int32", pool.Type)
 	}
 
-	// A duration renders in duration syntax, so the default is text
-	// the variable could carry back.
 	if timeout := byName["CONFXSERVICE_TIMEOUT"]; timeout.Default.Text != "30s" {
 		t.Errorf("timeout default = %q, want 30s", timeout.Default.Text)
 	}
@@ -115,15 +106,13 @@ func TestManifestSeparatesRequireFromNotEmpty(t *testing.T) {
 	want := map[string][2]bool{
 		"CONFXAPP_OPTIONAL":  {false, false},
 		"CONFXAPP_REQUIRE":   {true, false},
-		"CONFXAPP_NOT_EMPTY": {true, true},
-		"CONFXAPP_BOTH":      {true, true},
+		"CONFXAPP_NOT_EMPTY": {false, true},
 	}
 
 	for _, variable := range manifested[struct {
 		Optional string `env:"OPTIONAL"`
 		Require  string `env:"REQUIRE,required"`
-		NotEmpty string `env:"NOT_EMPTY,notEmpty"`
-		Both     string `env:"BOTH,required,notEmpty"`
+		NotEmpty string `env:"NOT_EMPTY,nonempty"`
 	}](t, "confxapp") {
 		if got := [2]bool{variable.Required, variable.NotEmpty}; got != want[variable.Name] {
 			t.Errorf("%s: Required, NotEmpty = %v, want %v", variable.Name, got, want[variable.Name])
@@ -139,9 +128,7 @@ func TestManifestHonoursWithPrefix(t *testing.T) {
 	}
 }
 
-// TestManifestMatchesTheStrictCheck pins Manifest to what Load accepts: every
-// name a generator emits has to survive the unknown-variable check.
-func TestManifestMatchesTheStrictCheck(t *testing.T) {
+func TestLoadAcceptsManifestKeys(t *testing.T) {
 	t.Parallel()
 
 	env := make(map[string]string)
@@ -157,9 +144,6 @@ func TestManifestMatchesTheStrictCheck(t *testing.T) {
 	}
 }
 
-// TestManifestRendersEnvExample shows the generator case the accessor exists
-// for: names and defaults are enough to write a .env.example without running the
-// application.
 func TestManifestRendersEnvExample(t *testing.T) {
 	var out strings.Builder
 
@@ -181,8 +165,6 @@ func TestManifestRendersEnvExample(t *testing.T) {
 }
 
 func TestManifestOmitsSecretValueFromDefault(t *testing.T) {
-	// A default that is a secret still renders through the type's own text form,
-	// which is a mask.
 	variables := manifested[struct {
 		Password secret.Secret `env:"PASSWORD"`
 	}](t, "confxapp")
@@ -191,13 +173,10 @@ func TestManifestOmitsSecretValueFromDefault(t *testing.T) {
 	}
 }
 
-// Embedded is embedded by an exported name, so the walk descends into it.
 type Embedded struct {
 	Shared string `env:"SHARED"`
 }
 
-// unexportedEmbedded is embedded by an unexported name. Its fields cannot be
-// assigned, so the config does not read them.
 type unexportedEmbedded struct {
 	Ignored string `env:"IGNORED"`
 }
@@ -212,8 +191,8 @@ func TestManifestListsNestedAndEmbeddedFields(t *testing.T) {
 		Embedded
 		unexportedEmbedded
 		Host    string        `env:"HOST"`
-		Pool    pool          `envPrefix:"POOL_"`
-		Pass    secret.Secret `env:"PASSWORD,notEmpty"`
+		Pool    pool          `env:"prefix=POOL_"`
+		Pass    secret.Secret `env:"PASSWORD,nonempty"`
 		Skipped string
 	}](t, "confxapp") {
 		got[variable.Name] = variable
@@ -229,7 +208,7 @@ func TestManifestListsNestedAndEmbeddedFields(t *testing.T) {
 		t.Errorf("the walk reported extra variables: %v", keys(got))
 	}
 
-	if !got["CONFXAPP_PASSWORD"].Secret || !got["CONFXAPP_PASSWORD"].Required {
+	if !got["CONFXAPP_PASSWORD"].Secret || !got["CONFXAPP_PASSWORD"].NotEmpty {
 		t.Error("the secret was not reported as secret and required")
 	}
 }
@@ -245,7 +224,7 @@ func TestLoadUsesManifestVariables(t *testing.T) {
 		Embedded
 		unexportedEmbedded
 		Host string `env:"HOST"`
-		Pool pool   `envPrefix:"POOL_"`
+		Pool pool   `env:"prefix=POOL_"`
 	}
 
 	env := make(map[string]string)
@@ -257,7 +236,7 @@ func TestLoadUsesManifestVariables(t *testing.T) {
 	env["CONFXAPP_SHARED"] = "shared"
 	env["CONFXAPP_IGNORED"] = "ignored"
 
-	parsed, err := Load[config]("confxapp", WithEnv(env), AllowUnknown("CONFXAPP_IGNORED"))
+	parsed, err := Load[config]("confxapp", WithEnv(env))
 	if err != nil {
 		t.Fatalf("fill: %v", err)
 	}
@@ -285,10 +264,10 @@ func TestLoadSkipsIgnoredFields(t *testing.T) {
 
 	type config struct {
 		Host   string `env:"HOST"`
-		Hidden pool   `env:"-" envPrefix:"HIDDEN_"`
+		Hidden pool   `env:"-"`
 	}
 
-	parsed, err := Load[config]("confxapp", WithEnv(env), AllowUnknown("CONFXAPP_HIDDEN_"))
+	parsed, err := Load[config]("confxapp", WithEnv(env))
 	if err != nil {
 		t.Fatalf("fill: %v", err)
 	}
@@ -302,12 +281,12 @@ func TestLoadSkipsIgnoredFields(t *testing.T) {
 	}
 }
 
-func TestBindRejectsEnvDefault(t *testing.T) {
-	err := bindError[struct {
+func TestManifestIgnoresEnvDefault(t *testing.T) {
+	vars := manifested[struct {
 		Timeout time.Duration `env:"TIMEOUT" envDefault:"30s"`
-	}](t)
-	if !strings.Contains(err.Error(), "SetDefaults") {
-		t.Fatalf("the error does not point at the replacement: %v", err)
+	}](t, "app")
+	if vars[0].Default.State != DefaultZero {
+		t.Fatal(vars)
 	}
 }
 
@@ -323,10 +302,10 @@ func TestBindReportsEveryProblemAtOnce(t *testing.T) {
 	}
 
 	err := bindError[struct {
-		Timeout time.Duration `env:"TIMEOUT" envDefault:"30s"`
-		Pool    *pool         `envPrefix:"POOL_"`
+		Timeout time.Duration `env:"TIMEOUT,invalid"`
+		Pool    *pool         `env:"prefix=POOL_"`
 	}](t)
-	if !strings.Contains(err.Error(), "SetDefaults") || !strings.Contains(err.Error(), "nest by value") {
+	if !strings.Contains(err.Error(), "Timeout") || !strings.Contains(err.Error(), "Pool") {
 		t.Fatalf("only one of two problems was reported: %v", err)
 	}
 }

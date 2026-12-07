@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	secret "github.com/uchaloop/confmaker/v2/internal/testsecret"
+	secret "github.com/uchaloop/confmaker/v3/internal/testsecret"
 )
 
 func TestPointerToSecretIsMasked(t *testing.T) {
@@ -44,7 +44,7 @@ func TestParseErrorBehindPointersNeverPrintsTheValue(t *testing.T) {
 	t.Parallel()
 
 	_, err := Load[struct {
-		Password *secret.Secret `env:"PASSWORD,notEmpty"`
+		Password *secret.Secret `env:"PASSWORD,nonempty"`
 	}]("confxapp", WithEnv(map[string]string{"CONFXAPP_PASSWORD": ""}))
 	if err == nil || strings.Contains(err.Error(), "FAKE") {
 		t.Fatalf("got %v", err)
@@ -76,7 +76,7 @@ func TestSensitiveTagAndMarker(t *testing.T) {
 
 func TestPointerMarkerInMap(t *testing.T) {
 	_, err := Load[struct {
-		Tokens map[string]sensitiveText `env:"TOKENS" envFormat:"json"`
+		Tokens map[string]sensitiveText `env:"TOKENS"`
 	}]("app", WithEnv(map[string]string{"APP_TOKENS": `{"key":"do-not-disclose"}`}))
 	if err == nil || strings.Contains(err.Error(), "do-not-disclose") || errors.Is(err, errSensitiveInput) {
 		t.Fatalf("unsafe error: %v", err)

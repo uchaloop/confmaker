@@ -1,25 +1,24 @@
 package confmaker
 
 import (
+	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	secret "github.com/uchaloop/confmaker/v2/internal/testsecret"
+	secret "github.com/uchaloop/confmaker/v3/internal/testsecret"
 )
 
-// TestBindRejectsACollision covers the mistake the rule exists for: a second
-// nested struct of the same type without an envPrefix of its own. Both fields
-// would read one variable, and the manifest would list its name twice.
 func TestBindRejectsACollision(t *testing.T) {
 	type pool struct {
 		MaxConns int `env:"MAX_CONNS"`
 	}
 
 	err := bindError[struct {
-		Primary pool `envPrefix:"PRIMARY_"`
+		Primary pool `env:"prefix=PRIMARY_"`
 		Replica pool
 		Spare   pool
 	}](t)
@@ -38,16 +37,14 @@ func TestBindAllowsTheSameNameUnderDifferentPrefixes(t *testing.T) {
 	}
 
 	got := names(manifested[struct {
-		Primary pool `envPrefix:"PRIMARY_"`
-		Replica pool `envPrefix:"REPLICA_"`
+		Primary pool `env:"prefix=PRIMARY_"`
+		Replica pool `env:"prefix=REPLICA_"`
 	}](t, "confxapp"))
 	if len(got) != 2 || got[0] != "CONFXAPP_PRIMARY_MAX_CONNS" || got[1] != "CONFXAPP_REPLICA_MAX_CONNS" {
 		t.Fatalf("manifest = %v", got)
 	}
 }
 
-// TestSecretPublishesNoDefault keeps a mask out of anything a deployment might
-// paste back: a rendered secret reads as a value but is not one.
 func TestSecretPublishesNoDefault(t *testing.T) {
 	variable := manifested[struct {
 		Password secret.Secret `env:"PASSWORD"`
@@ -81,30 +78,27 @@ func TestManifestReportsAnInvalidDeclaration(t *testing.T) {
 func TestInstanceNameIsChecked(t *testing.T) {
 	t.Parallel()
 
-	rejected := []string{"", "my service", "Service", "_service", "service-", "pg/main"}
+	rejected := []string{"my service", "Service", "_service", "service-", "pg/main"}
 
 	for _, name := range rejected {
 		t.Run(name, func(t *testing.T) {
-			if _, err := singleManifestForTest[strictConfig](name); err == nil {
+			if _, err := singleManifestForTest[declaredKeysConfig](name); err == nil {
 				t.Errorf("Manifest accepted %q", name)
 			}
 
-			if _, err := Load[strictConfig](name, WithEnv(nil)); err == nil {
+			if _, err := Load[declaredKeysConfig](name, WithEnv(nil)); err == nil {
 				t.Errorf("Load accepted %q", name)
 			}
 		})
 	}
 
-	for _, name := range []string{"service", "read-replica", "daemon_card_publish", "db.main", "pg2"} {
+	for _, name := range []string{"", "service", "read-replica", "daemon_card_publish", "db.main", "pg2"} {
 		if err := checkName(name); err != nil {
 			t.Errorf("%q rejected: %v", name, err)
 		}
 	}
 }
 
-// TestUnreadableTypeIsRefusedWhenBound is what choosing the parser from the type
-// buys: a field that could never be read fails on the first start, whether or
-// not anyone happens to set its variable.
 func TestUnreadableTypeIsRefusedWhenBound(t *testing.T) {
 	type shard struct {
 		Host string `env:"HOST"`
@@ -135,7 +129,6 @@ func TestUnreadableTypeIsRefusedWhenBound(t *testing.T) {
 
 	for name, run := range cases {
 		t.Run(name, func(t *testing.T) {
-			// No variable is set: the declaration alone has to fail.
 			if err := run(t); !strings.Contains(err.Error(), "field") {
 				t.Fatalf("the error does not name the field: %v", err)
 			}
@@ -143,9 +136,6 @@ func TestUnreadableTypeIsRefusedWhenBound(t *testing.T) {
 	}
 }
 
-// TestConfigErrorLabelsEveryLine keeps a multi-problem report readable: a joined
-// error renders one problem per line, and a line that scrolls past on its own
-// still has to say which config it belongs to.
 func TestConfigErrorLabelsEveryLine(t *testing.T) {
 	t.Parallel()
 
@@ -169,45 +159,7 @@ func TestConfigErrorLabelsEveryLine(t *testing.T) {
 	}
 }
 
-// TestTwoInstancesMayNotShareAPrefix guards the scan: it accepts a variable any
-// instance declares, so two instances on one prefix would hide each other's
-// typos. Separators normalise, which is how two distinct names get there.
-func TestTwoInstancesMayNotShareAPrefix(t *testing.T) {
-	t.Parallel()
-
-	env := map[string]string{
-		"CONFX_REPLICA_HOST":     "db:5432",
-		"CONFX_REPLICA_PASSWORD": "s3cr3t",
-	}
-
-	loader := MakeLoader(WithEnv(env))
-	loader.Register[strictConfig]("confx-replica")
-	loader.Register[strictConfig]("confx_replica")
-	err := loader.Load()
-	if err == nil {
-		t.Fatal("two instances read one prefix and the check said nothing")
-	}
-
-	if !strings.Contains(err.Error(), "CONFX_REPLICA_") {
-		t.Fatalf("the error does not name the shared prefix: %v", err)
-	}
-}
-
-// TestDeclarationErrorsNameTheFieldPath keeps a report usable in a config that
-// nests the same shape twice: "field MaxConns" names neither of them.
 func TestDeclarationErrorsNameTheFieldPath(t *testing.T) {
-	t.Run("envDefault", func(t *testing.T) {
-		type inner struct {
-			MaxConns int `env:"MAX_CONNS" envDefault:"2"`
-		}
-
-		if err := bindError[struct {
-			Pool inner `envPrefix:"POOL_"`
-		}](t); !strings.Contains(err.Error(), "field Pool.MaxConns") {
-			t.Fatalf("unexpected error: %v", err)
-		}
-	})
-
 	t.Run("nested config", func(t *testing.T) {
 		type shard struct {
 			Host string `env:"HOST"`
@@ -218,7 +170,7 @@ func TestDeclarationErrorsNameTheFieldPath(t *testing.T) {
 		}
 
 		if err := bindError[struct {
-			Cluster inner `envPrefix:"CONFXCLUSTER_"`
+			Cluster inner `env:"prefix=CONFXCLUSTER_"`
 		}](t); !strings.Contains(err.Error(), "field Cluster.Shards") {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -230,32 +182,11 @@ func TestDeclarationErrorsNameTheFieldPath(t *testing.T) {
 		}
 
 		if err := bindError[struct {
-			Nested inner `envPrefix:"NESTED_"`
+			Nested inner `env:"prefix=NESTED_"`
 		}](t); !strings.Contains(err.Error(), "field Nested.Ratio") {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	})
-}
-
-// TestOptionsWithoutAVariableAreRefused covers a tag that carries options and no
-// name. It used to read as an untagged field, so a field its author meant to
-// configure simply disappeared.
-func TestOptionsWithoutAVariableAreRefused(t *testing.T) {
-	if err := bindError[struct {
-		Host string `env:",required"`
-	}](t); !strings.Contains(err.Error(), "names no variable") {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
-func TestAnEmptyEnvTagIsNotConfiguration(t *testing.T) {
-	// No options, no name: the same as no tag at all.
-	if got := names(manifested[struct {
-		Host    string `env:"HOST"`
-		Ignored string `env:""`
-	}](t, "confxapp")); len(got) != 1 || got[0] != "CONFXAPP_HOST" {
-		t.Fatalf("manifest = %v, want only APP_HOST", got)
-	}
 }
 
 func TestSecretCollectionsAreSensitive(t *testing.T) {
@@ -269,59 +200,10 @@ func TestSecretCollectionsAreSensitive(t *testing.T) {
 			t.Fatal("collection not sensitive")
 		}
 	}
-	cfg, err := Load[config]("app", WithEnv(map[string]string{"APP_TOKENS": "one,two", "APP_VALUES": "key:three"}))
+	cfg, err := Load[config]("app", WithEnv(map[string]string{"APP_TOKENS": `["one","two"]`, "APP_VALUES": `{"key":"three"}`}))
 	if err != nil || len(cfg.Tokens) != 2 || cfg.Values["key"].Reveal() != "three" {
 		t.Fatalf("collection load: %v", err)
 	}
-}
-
-// TestAnEnvPrefixThatExtendsNothingIsRefused covers the two shapes where the tag
-// reads as an instruction and is not one. Both used to pass in silence, and the
-// second dropped the field from the config entirely.
-func TestAnEnvPrefixThatExtendsNothingIsRefused(t *testing.T) {
-	t.Run("on a field that names a variable", func(t *testing.T) {
-		if err := bindError[struct {
-			Host string `env:"HOST" envPrefix:"POOL_"`
-		}](t); !strings.Contains(err.Error(), "names a variable and declares envPrefix") {
-			t.Fatalf("unexpected error: %v", err)
-		}
-	})
-
-	t.Run("on a field that is not a struct", func(t *testing.T) {
-		if err := bindError[struct {
-			Host string `envPrefix:"POOL_"`
-			Port int    `env:"PORT"`
-		}](t); !strings.Contains(err.Error(), "is not a struct nested by value") {
-			t.Fatalf("unexpected error: %v", err)
-		}
-	})
-
-	t.Run("a pointer is still reported as a pointer", func(t *testing.T) {
-		// The more specific diagnosis wins: the problem is the indirection, not
-		// the prefix that would have been fine on the struct behind it.
-		type pool struct {
-			MaxConns int `env:"MAX_CONNS"`
-		}
-
-		if err := bindError[struct {
-			Pool *pool `envPrefix:"POOL_"`
-		}](t); !strings.Contains(err.Error(), "nest by value") {
-			t.Fatalf("unexpected error: %v", err)
-		}
-	})
-
-	t.Run("a struct nested by value still extends the prefix", func(t *testing.T) {
-		type pool struct {
-			MaxConns int `env:"MAX_CONNS"`
-		}
-
-		got := names(manifested[struct {
-			Pool pool `envPrefix:"POOL_"`
-		}](t, "confxapp"))
-		if len(got) != 1 || got[0] != "CONFXAPP_POOL_MAX_CONNS" {
-			t.Fatalf("manifest = %v", got)
-		}
-	})
 }
 
 func TestUnknownLoaderOptionIsRefused(t *testing.T) {
@@ -333,7 +215,6 @@ func TestUnknownLoaderOptionIsRefused(t *testing.T) {
 
 	for name, tag := range cases {
 		t.Run(name, func(t *testing.T) {
-			// Built by hand: the tag has to be a literal for the compiler.
 			var err error
 
 			switch tag {
@@ -358,86 +239,6 @@ func TestUnknownLoaderOptionIsRefused(t *testing.T) {
 	}
 }
 
-func TestSeparatorTagsApplyOnlyWhereValuesAreSplit(t *testing.T) {
-	t.Parallel()
-
-	cases := map[string]struct {
-		err  error
-		want string
-	}{
-		"separator on a scalar": {bindError[struct {
-			Count int `env:"COUNT" envSeparator:""`
-		}](t), "envSeparator applies to a slice or map"},
-		"key separator on a slice": {bindError[struct {
-			Names []string `env:"NAMES" envKeyValSeparator:"="`
-		}](t), "envKeyValSeparator applies to a map"},
-		"separator on a text type": {bindError[struct {
-			Price money `env:"PRICE" envSeparator:";"`
-		}](t), "envSeparator applies to a slice or map"},
-		"separator on a pointer to a slice": {bindError[struct {
-			Names *[]string `env:"NAMES" envSeparator:";"`
-		}](t), "must refer to a scalar"},
-		"separator without a variable": {bindError[struct {
-			Names []string `envSeparator:";"`
-		}](t), "declares a separator but names no variable"},
-		"separator with JSON": {bindError[struct {
-			Names []string `env:"NAMES" envFormat:"json" envSeparator:";"`
-		}](t), "cannot be combined with envSeparator"},
-	}
-
-	for name, tc := range cases {
-		if !strings.Contains(tc.err.Error(), tc.want) {
-			t.Errorf("%s: got %v, want %q", name, tc.err, tc.want)
-		}
-	}
-
-	if _, err := compileSchema(reflect.TypeFor[struct {
-		Names  []string          `env:"NAMES" envSeparator:";"`
-		Labels map[string]string `env:"LABELS" envSeparator:";" envKeyValSeparator:"="`
-		Hidden []string          `env:"-" envSeparator:";"`
-	}](), "CONFXAPP_"); err != nil {
-		t.Fatalf("separators where values are split were refused: %v", err)
-	}
-}
-
-func TestVariableNameMustSuitTheEnvironment(t *testing.T) {
-	t.Parallel()
-
-	for name, err := range map[string]error{
-		"equals sign": bindError[struct {
-			Value string `env:"bad=name"`
-		}](t),
-		"equals sign in envPrefix": bindError[struct {
-			Pool struct {
-				Size int `env:"SIZE"`
-			} `envPrefix:"POOL="`
-		}](t),
-	} {
-		if !strings.Contains(err.Error(), "which no environment variable can be named") {
-			t.Errorf("%s: %v", name, err)
-		}
-	}
-
-	// A tag cannot hold NUL in source, so the type is built.
-	withNUL := reflect.StructOf([]reflect.StructField{{
-		Name: "Value", Type: reflect.TypeFor[string](), Tag: reflect.StructTag("env:\"bad\x00name\""),
-	}})
-	if _, err := compileSchema(withNUL, "CONFXAPP_"); err == nil || !strings.Contains(err.Error(), "which no environment variable can be named") {
-		t.Errorf("NUL: %v", err)
-	}
-}
-
-func TestRequiredOptionIsSpelledRequired(t *testing.T) {
-	t.Parallel()
-
-	err := bindError[struct {
-		Host string `env:"HOST,require"`
-	}](t)
-	if !strings.Contains(err.Error(), `unknown env option "require"; the tag takes required, notEmpty and secret`) {
-		t.Fatalf("got %v", err)
-	}
-}
-
 type recursivePointer *recursivePointer
 
 type pointerCycleConfig struct {
@@ -453,7 +254,7 @@ type pointerCycleMapConfig struct {
 }
 
 type nestedRequiredConfig struct {
-	Host string `env:"HOST,notEmpty"`
+	Host string `env:"HOST,nonempty"`
 }
 
 func checkPointerDeclaration[T any](t *testing.T) {
@@ -501,7 +302,7 @@ func TestRecursiveJSONStructIsRejected(t *testing.T) {
 		Next  *node
 	}
 	checkPointerDeclaration[struct {
-		Root node `env:"ROOT" envFormat:"json"`
+		Root node `env:"ROOT"`
 	}](t)
 }
 
@@ -531,18 +332,18 @@ func TestLoaderLoadsWithoutEncoder(t *testing.T) {
 	}
 
 	typo := WithEnv(map[string]string{"CONFXSCHEMA_VALUE": "abcd", "CONFXSCHEMA_VLAUE": "typo"})
-	if _, err := Load[schemaConfig]("confxschema", typo); err == nil || !strings.Contains(err.Error(), "unknown configuration variable") {
-		t.Fatalf("schema did not check typo: %v", err)
+	if _, err := Load[schemaConfig]("confxschema", typo); err != nil {
+		t.Fatalf("undeclared key affected loading: %v", err)
 	}
 }
 
 type schemaNested struct {
 	Left struct {
 		Value string `env:"VALUE"`
-	} `envPrefix:"LEFT_"`
+	} `env:"prefix=LEFT_"`
 	Right struct {
 		Value string `env:"VALUE"`
-	} `envPrefix:"RIGHT_"`
+	} `env:"prefix=RIGHT_"`
 	Items []string `env:"ITEMS"`
 }
 
@@ -593,5 +394,134 @@ func TestSupportedPointerBoundary(t *testing.T) {
 	}]("app", WithEnv(nil))
 	if err == nil {
 		t.Fatal("pointer chains must be rejected")
+	}
+}
+
+func TestDeclarationGrammar(t *testing.T) {
+	for _, tag := range []string{"", ",required", "Host", "DB-HOST", "ПОРТ", "prefix=", "prefix=DB", "prefix=DB_,secret", "-,shared", "HOST,prefix=DB_", "PORT,", "PORT,,secret", "PORT, secret", "PORT,json", "PORT,Required", "PORT,secret,secret", "PORT,required,nonempty"} {
+		f := reflect.StructField{Name: "Value", Type: reflect.TypeFor[string](), Tag: reflect.StructTag("env:" + strconv.Quote(tag))}
+		_, err := compileSchema(reflect.StructOf([]reflect.StructField{f}), "APP_", false)
+		if err == nil || !strings.Contains(err.Error(), "Value") {
+			t.Errorf("tag %q: %v", tag, err)
+		}
+	}
+	for _, err := range []error{
+		bindError[struct {
+			Hidden string `env:"-" envDoc:"description"`
+		}](t),
+		bindError[struct {
+			Hidden string `envDoc:"description"`
+		}](t),
+		bindError[struct {
+			hidden string `env:"VALUE"`
+		}](t),
+		bindError[struct {
+			Nested struct{} `env:"prefix=DB_" envDoc:"description"`
+		}](t),
+		bindError[struct {
+			Time time.Time `env:"prefix=T_"`
+		}](t),
+	} {
+		if ConfigErrors(err)[0].FieldPath == "" {
+			t.Errorf("missing declaration path: %v", err)
+		}
+	}
+}
+
+func TestSharedKeyResolution(t *testing.T) {
+	type config struct {
+		Host string `env:"SERVICE_HOST,nonempty" envDoc:" host "`
+		Pool struct {
+			Size int `env:"2FA_SIZE"`
+		} `env:"prefix=POOL_,shared"`
+		User string `env:"SERVICE_USER,shared" envDefault:"ignored" envPrefix:"ignored"`
+	}
+	for _, tc := range []struct {
+		opts []ConfigOption
+		keys []string
+	}{
+		{nil, []string{"APP_SERVICE_HOST", "APP_POOL_2FA_SIZE", "APP_SERVICE_USER"}},
+		{[]ConfigOption{WithPrefix("EU_"), WithSharedFields()}, []string{"EU_SERVICE_HOST", "POOL_2FA_SIZE", "SERVICE_USER"}},
+	} {
+		vars := manifested[config](t, "app", tc.opts...)
+		if !reflect.DeepEqual(names(vars), tc.keys) || vars[0].Required || !vars[0].NotEmpty || vars[0].Description != " host " {
+			t.Fatal(vars)
+		}
+	}
+	type collision struct {
+		Host  string `env:"HOST"`
+		Other string `env:"APP_HOST,shared"`
+	}
+	if _, err := Manifest[collision]("app", WithSharedFields()); err == nil || !strings.Contains(err.Error(), "APP_HOST") || !strings.Contains(err.Error(), "Other") {
+		t.Fatal(err)
+	}
+	type digit struct {
+		Token string `env:"2FA_TOKEN,shared"`
+	}
+	if _, err := Manifest[digit]("app", WithSharedFields()); err == nil || !strings.Contains(err.Error(), "2FA_TOKEN") {
+		t.Fatal(err)
+	}
+}
+
+func TestInvalidRegistrationStopsBeforeSharedKeyDecode(t *testing.T) {
+	type other struct {
+		Token int `env:"TEST_VALUE"`
+	}
+	for _, register := range []func(*Loader){
+		func(l *Loader) {
+			l.Register[struct {
+				Auth struct {
+					Value string `env:"VALUE,secret"`
+				} `env:"prefix=TEST_" envDoc:"invalid"`
+			}]("")
+		},
+		func(l *Loader) {
+			l.Register[struct {
+				Token  string   `env:"TEST_VALUE,secret"`
+				Broken chan int `env:"BROKEN"`
+			}]("")
+		},
+		func(l *Loader) {
+			l.Register[struct {
+				Token chan int `env:"TEST_VALUE,secret"`
+			}]("")
+		},
+		func(l *Loader) {
+			l.Register[struct {
+				Token []*secret.Secret `env:"TEST_VALUE"`
+			}]("")
+		},
+	} {
+		const input = "private-value"
+		for _, invalidFirst := range []bool{false, true} {
+			l := MakeLoader(WithDiagnostics(), WithEnv(map[string]string{"TEST_VALUE": input}))
+			if invalidFirst {
+				register(l)
+			}
+			l.Register[other]("")
+			if !invalidFirst {
+				register(l)
+			}
+			err := l.Load()
+			var cause *strconv.NumError
+			if err == nil || errors.As(err, &cause) || strings.Contains(err.Error(), input) {
+				t.Fatalf("unsafe error %v", err)
+			}
+			var parse, declaration bool
+			for _, p := range ConfigErrors(err) {
+				parse = parse || p.Kind == ErrorParse && p.VariableName == "TEST_VALUE"
+				declaration = declaration || p.Kind == ErrorDeclaration
+			}
+			if parse || !declaration {
+				t.Fatalf("expected only declaration errors: %v", err)
+			}
+			for _, cfg := range l.Report().Configs {
+				for _, field := range cfg.Variables {
+					if field.Source != SourceUnknown || field.Status != VariableNotProcessed {
+						t.Fatalf("unexpected field processing: %+v", field)
+					}
+				}
+			}
+		}
 	}
 }

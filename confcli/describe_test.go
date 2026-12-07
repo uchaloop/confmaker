@@ -7,8 +7,8 @@ import (
 	"io"
 	"testing"
 
-	. "github.com/uchaloop/confmaker/v2"
-	"github.com/uchaloop/confmaker/v2/confexport"
+	. "github.com/uchaloop/confmaker/v3"
+	"github.com/uchaloop/confmaker/v3/confexport"
 )
 
 func TestDescribeFlag(t *testing.T) {
@@ -86,7 +86,6 @@ func TestDescribeFlagInvalidOrAbsent(t *testing.T) {
 			t.Fatalf("missing format: %v", err)
 		}
 	}
-	// Each instance registers on its own FlagSet, not flag.CommandLine.
 	first, second := flag.NewFlagSet("first", flag.ContinueOnError), flag.NewFlagSet("second", flag.ContinueOnError)
 	a, b := MakeDescribeFlag(first), MakeDescribeFlag(second)
 	if err := first.Parse([]string{"-describe=json"}); err != nil {

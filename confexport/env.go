@@ -5,14 +5,30 @@ import (
 	"io"
 	"strings"
 
-	c "github.com/uchaloop/confmaker/v2"
+	c "github.com/uchaloop/confmaker/v3"
 )
 
 // WriteEnvExample writes a prepared manifest as a reference ENV template.
 // Safe rendered text becomes an assignment; other values become placeholders.
-// Sensitive values are omitted. No user code executes; writer errors may leave
+// A key used by multiple registrations is assigned only when all readers have
+// the same safe rendered default. No user code executes; writer errors may leave
 // partial output. This is not a promise of compatibility with every dotenv parser.
 func WriteEnvExample(writer io.Writer, manifest c.ManifestResult) error {
+	defaults := make(map[string]string)
+	omitAssignment := make(map[string]bool)
+	for _, config := range manifest.Configs {
+		for _, variable := range config.Variables {
+			if variable.Secret || variable.Default.State != c.DefaultRendered {
+				omitAssignment[variable.Name] = true
+				continue
+			}
+			if previous, ok := defaults[variable.Name]; ok && previous != variable.Default.Text {
+				omitAssignment[variable.Name] = true
+			}
+			defaults[variable.Name] = variable.Default.Text
+		}
+	}
+
 	var output strings.Builder
 	for _, config := range manifest.Configs {
 		fmt.Fprintf(&output, "# Configuration: %q\n", config.InstanceName)
@@ -20,12 +36,11 @@ func WriteEnvExample(writer io.Writer, manifest c.ManifestResult) error {
 		for _, variable := range config.Variables {
 			writeExampleComment(&output, variable.Description)
 
-			if variable.Required {
-				if variable.NotEmpty {
-					output.WriteString("# Required; must not be empty.\n")
-				} else {
-					output.WriteString("# Required.\n")
-				}
+			switch {
+			case variable.NotEmpty:
+				output.WriteString("# Required; must not be empty.\n")
+			case variable.Required:
+				output.WriteString("# Required.\n")
 			}
 
 			if variable.Secret {
@@ -35,7 +50,7 @@ func WriteEnvExample(writer io.Writer, manifest c.ManifestResult) error {
 			switch {
 			case !isEnvExampleVariableName(variable.Name):
 				fmt.Fprintf(&output, "# Variable %q: set through your environment.\n", variable.Name)
-			case !variable.Secret && (variable.Default.State == c.DefaultRendered) && isEnvExampleDefaultSafe(variable.Default.Text):
+			case !omitAssignment[variable.Name] && !variable.Secret && variable.Default.State == c.DefaultRendered && isEnvExampleDefaultSafe(variable.Default.Text):
 				fmt.Fprintf(
 					&output,
 					"%s=%s\n",

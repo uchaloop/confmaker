@@ -14,7 +14,7 @@ type diagnosticConfig struct {
 	Zero     bool   `env:"ZERO"`
 	Input    int    `env:"INPUT"`
 	Required string `env:"REQUIRED,required"`
-	Empty    string `env:"EMPTY,notEmpty"`
+	Empty    string `env:"EMPTY,nonempty"`
 }
 
 func (c *diagnosticConfig) SetDefaults() { c.Default = 7 }
@@ -70,7 +70,7 @@ func TestDiagnosticSourcesAndErrors(t *testing.T) {
 }
 
 type diagnosticValidation struct {
-	Token string `env:"TOKEN"`
+	Token string `env:"TOKEN,secret"`
 }
 
 func (diagnosticValidation) Validate() error { return errors.New("private-validation-value") }
@@ -82,6 +82,10 @@ func TestDiagnosticValidation(t *testing.T) {
 	report := captured
 	if err == nil || report.Configs[0].Status != ConfigFailed || report.Configs[0].Variables[0].Status != VariableSucceeded || report.Problems[0].Kind != ErrorValidation {
 		t.Fatal(report, err)
+	}
+
+	if p := report.Problems[0]; p.GoType != report.Configs[0].GoType || p.GoType == "" || p.InstanceName != "app" || p.VariableName != "" || p.FieldPath != "" {
+		t.Fatal(p)
 	}
 
 	if strings.Contains(fmt.Sprintf("%+v", report), "private-") {
@@ -433,18 +437,38 @@ func TestPanicReportDoesNotOverwriteExecutionStatus(t *testing.T) {
 	l.Register[untouched]("later")
 	func() { defer func() { _ = recover() }(); _ = l.Load() }()
 	r := l.Report()
-	if len(r.Problems) != 2 || r.Configs[0].Status != ConfigInterrupted || r.Configs[1].Status != ConfigNotProcessed {
+	if len(r.Problems) != 0 || r.Configs[0].Status != ConfigInterrupted || r.Configs[1].Status != ConfigNotProcessed {
 		t.Fatalf("incorrect panic report: %+v", r)
 	}
 }
 
 func TestReportReflectsPublishedLoadingState(t *testing.T) {
-	// Load publishes its lifecycle under the mutex before allocating detail slices.
 	l := MakeLoader(WithDiagnostics())
 	l.mu.Lock()
 	l.state = loadActive
 	l.mu.Unlock()
 	if l.Report().State != LoadInProgress {
 		t.Fatal(l.Report())
+	}
+}
+
+func TestAnonymousDiagnosticsMatchManifest(t *testing.T) {
+	type anon = struct {
+		Limit int `env:"LIMIT,required"`
+	}
+	l := MakeLoader(WithEnv(nil), WithDiagnostics())
+	l.Register[anon]("worker")
+	m, err := l.Manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Load() == nil {
+		t.Fatal("missing required key accepted")
+	}
+	r := l.Report()
+	wantType := m.Configs[0].GoType
+	if !strings.Contains(wantType, "Limit int") || !strings.Contains(wantType, "LIMIT,required") ||
+		r.Configs[0].GoType != wantType || r.Problems[0] != (LoadProblem{Kind: ErrorRequired, GoType: wantType, InstanceName: "worker", VariableName: "WORKER_LIMIT", FieldPath: "Limit"}) {
+		t.Fatal(m, r)
 	}
 }

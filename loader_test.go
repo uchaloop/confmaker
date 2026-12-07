@@ -11,7 +11,7 @@ import (
 )
 
 type loaderConfig struct {
-	Host string `env:"HOST,notEmpty"`
+	Host string `env:"HOST,nonempty"`
 }
 
 var loaderDefaultCalls atomic.Int32
@@ -51,7 +51,6 @@ func TestRegisterAfterLoad(t *testing.T) {
 		t.Fatalf("got %v, want ErrRegisteredAfterLoad", err)
 	}
 
-	// The late registration changes neither the result nor the loaded values.
 	if err := loader.Load(); err != nil {
 		t.Fatalf("a late registration changed the result: %v", err)
 	}
@@ -84,8 +83,6 @@ func TestFailedLoadHandsOutNoValues(t *testing.T) {
 	}
 }
 
-// TestLoadRunsOnce reads the process environment on purpose: a second Load must
-// not take a new snapshot of it. Not parallel, for t.Setenv and the counter.
 func TestLoadRunsOnce(t *testing.T) {
 	t.Setenv("CONFXLOADER_HOST", "db")
 	loaderDefaultCalls.Store(0)
@@ -129,7 +126,7 @@ func TestLoaderIsSafeForConcurrentUse(t *testing.T) {
 	wg.Wait()
 }
 
-func TestLoadReportsRegistrationsAndEveryConfig(t *testing.T) {
+func TestLoadReportsErrorsFromEveryValidConfig(t *testing.T) {
 	t.Parallel()
 
 	env := map[string]string{
@@ -141,7 +138,6 @@ func TestLoadReportsRegistrationsAndEveryConfig(t *testing.T) {
 	loader.Register[loaderConfig]("confxloader")
 	loader.Register[loaderOtherConfig]("confxother")
 	loader.Register[loaderOtherConfig]("")
-	loader.Register[loaderConfig]("Invalid")
 
 	err := loader.Load()
 	if err == nil {
@@ -149,9 +145,6 @@ func TestLoadReportsRegistrationsAndEveryConfig(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		`an instance name is required`,
-		`instance name "Invalid"`,
-		`unknown configuration variable "CONFXLOADER_HSOT" (did you mean "CONFXLOADER_HOST"?)`,
 		`config "confxloader": required variable "CONFXLOADER_HOST" is not set`,
 		`config "confxother": variable "CONFXOTHER_PORT"`,
 	} {
@@ -177,8 +170,6 @@ func TestEmptyLoaderLoads(t *testing.T) {
 	}
 }
 
-// callbackConfig runs hook from its user methods, so a test can reach back into
-// the loader that is loading it.
 type callbackConfig struct {
 	Host string `env:"HOST"`
 }
@@ -202,7 +193,6 @@ func (callbackConfig) Validate() error {
 	return nil
 }
 
-// withinDeadline fails the test instead of hanging it when run deadlocks.
 func withinDeadline(t *testing.T, run func()) {
 	t.Helper()
 
@@ -219,10 +209,6 @@ func withinDeadline(t *testing.T, run func()) {
 	}
 }
 
-// waitForBlockedLoad returns once some goroutine is blocked in Loader.Load,
-// waiting for a load another goroutine runs. It reads the goroutine stacks
-// rather than sleeping, so the wait is proven, not assumed. Its callers are not
-// parallel, so the blocked Load it finds is theirs.
 func waitForBlockedLoad(t *testing.T) {
 	t.Helper()
 
@@ -231,7 +217,7 @@ func waitForBlockedLoad(t *testing.T) {
 	for time.Now().Before(deadline) {
 		stacks := string(buf[:runtime.Stack(buf, true)])
 		for goroutine := range strings.SplitSeq(stacks, "\n\n") {
-			if strings.Contains(goroutine, "[chan receive") && strings.Contains(goroutine, "confmaker/v2.(*Loader).Load(") {
+			if strings.Contains(goroutine, "[chan receive") && strings.Contains(goroutine, "confmaker/v3.(*Loader).Load(") {
 				return
 			}
 		}
@@ -242,7 +228,6 @@ func waitForBlockedLoad(t *testing.T) {
 	t.Fatal("no Load started waiting")
 }
 
-// Not parallel: the hooks are shared by every callbackConfig.
 func TestUserCodeMayUseTheLoaderWhileItLoads(t *testing.T) {
 	loader := MakeLoader(WithEnv(map[string]string{"CONFXCALLBACK_HOST": "db"}))
 	handle := loader.Register[callbackConfig]("confxcallback")
@@ -271,7 +256,6 @@ func TestUserCodeMayUseTheLoaderWhileItLoads(t *testing.T) {
 	}
 }
 
-// Not parallel: the hooks are shared by every callbackConfig.
 func TestConcurrentLoadWaitsForTheResult(t *testing.T) {
 	loader := MakeLoader(WithEnv(map[string]string{"CONFXCALLBACK_HOST": "db"}))
 	loader.Register[callbackConfig]("confxcallback")
@@ -307,7 +291,6 @@ func TestConcurrentLoadWaitsForTheResult(t *testing.T) {
 	})
 }
 
-// Not parallel: the hooks are shared by every callbackConfig.
 func TestPanicDuringLoadFinishesTheLoad(t *testing.T) {
 	loader := MakeLoader(WithEnv(nil))
 	handle := loader.Register[callbackConfig]("confxcallback")
@@ -330,7 +313,6 @@ func TestPanicDuringLoadFinishesTheLoad(t *testing.T) {
 
 	<-started
 
-	// This Load is already waiting when the panic happens.
 	waiting := make(chan error)
 	go func() { waiting <- loader.Load() }()
 	waitForBlockedLoad(t)
@@ -353,20 +335,6 @@ func TestPanicDuringLoadFinishesTheLoad(t *testing.T) {
 			t.Errorf("Value after the panic: %v", err)
 		}
 	})
-}
-
-func TestAllowUnknownCopiesItsPrefixes(t *testing.T) {
-	t.Parallel()
-
-	prefixes := []string{"CONFXOTHER_"}
-	option := AllowUnknown(prefixes...)
-	prefixes[0] = "CONFXLOADER_"
-
-	env := map[string]string{"CONFXLOADER_HOST": "db", "CONFXLOADER_HSOT": "typo"}
-	_, err := Load[loaderConfig]("confxloader", WithEnv(env), option)
-	if err == nil || !strings.Contains(err.Error(), "CONFXLOADER_HSOT") {
-		t.Fatalf("a change to the caller's slice reached the option: %v", err)
-	}
 }
 
 type lateConfig struct {
@@ -414,7 +382,7 @@ func TestInvalidRegistrationDoesNotHideOtherConfigs(t *testing.T) {
 	loader.Register[loaderOtherConfig]("confxother")
 
 	err := loader.Load()
-	for _, want := range []string{"an instance name is required", `required variable "CONFXOTHER_PORT" is not set`} {
+	for _, want := range []string{`required variable "HOST" is not set`, `required variable "CONFXOTHER_PORT" is not set`} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("report misses %q: %v", want, err)
 		}
