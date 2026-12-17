@@ -84,8 +84,6 @@ jobs:
       - name: Select API baseline
         id: baseline
         env:
-          API_LEGACY_VERSION: v3.0.0
-          API_LEGACY_SHA: '99e0906f01d4adadd43924f219015b2e3bf6d2c8'
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BASE_BRANCH: ${{ github.base_ref }}
           LC_ALL: C
@@ -154,12 +152,7 @@ jobs:
             exit 1
           fi
           commit=$(git rev-parse --verify "refs/tags/$base^{commit}")
-          kind=$(git cat-file -t "refs/tags/$base")
-          if [[ "$base" == "${API_LEGACY_VERSION:-}" ]]; then
-            [[ "$kind" == commit && "$commit" == "$API_LEGACY_SHA" ]]
-          else
-            [[ "$kind" == tag ]]
-          fi
+          [[ "$(git cat-file -t "refs/tags/$base")" == tag ]]
           git merge-base --is-ancestor "$commit" "$reference"
           printf 'tag=%s\nsha=%s\n' "$base" "$commit" >> "$GITHUB_OUTPUT"
 
