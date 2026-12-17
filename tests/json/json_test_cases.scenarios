@@ -1,0 +1,39 @@
+Feature: JSON input and text precedence
+
+  # TestJSONRejectsNonReflexiveKeys, TestJSONTextNaNValuesRemainSupported, TestJSONDynamicTextKey
+  Scenario: Require usable map keys
+    Given custom text keys and floating-point values
+    When the decoder constructs a collection
+    Then keys must compare equal to themselves while text codecs may produce NaN outside a key
+
+  # TestJSONCustomDecoderEmptyHint, TestJSONTextCollectionEmptyHint
+  Scenario: Explain empty input
+    Given a custom JSON decoder or text collection
+    When a variable supplies empty input
+    Then the hint follows the selected decoder rather than assuming a JSON array
+
+  # TestJSONCollectionsAndTextValues, TestJSONCustomTextAndManifestRoundTrip, TestCustomJSONCollectionMethods
+  Scenario: Round-trip custom collection values
+    Given text elements and collections with their own JSON methods
+    When values are decoded and renderable defaults are loaded again
+    Then the selected codec preserves the intended representation
+
+  # TestJSONInvalidValuesAndCauses, TestJSONRejectsUnsupportedTypes, TestJSONTextDefaultRequiresMarshaler
+  Scenario: Expose the correct failure stage
+    Given unsupported types, invalid JSON or a text decoder without a matching encoder
+    When the caller declares fields, reads input or renders defaults
+    Then unsupported declarations fail early, parse errors retain their cause and unrenderable defaults are reported
+
+  # TestScalarSensitivity
+  Scenario: Propagate scalar sensitivity
+    Given a sensitive scalar in a configuration
+    When the loader reports a problem or describes the value
+    Then sensitive content stays private
+
+  # TestJSONParseCauseVisibility
+  Scenario: The same JSON decoder fails on public and secret fields
+    Given two collections using the same decoder
+    When the decoder rejects the first element
+    Then both errors identify the variable and the parse failure
+    And only the public error preserves the decoder cause and semantic error at /0
+    And the secret message omits the input and the cause

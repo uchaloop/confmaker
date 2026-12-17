@@ -1,0 +1,49 @@
+Feature: Registration and publication
+
+  # TestValueBeforeLoad, TestFailedLoadHandsOutNoValues, TestZeroHandle
+  Scenario: Read without a successful load
+    Given a zero handle or a registration before loading or after failure
+    When Value is called
+    Then the caller receives an error and no usable configuration
+
+  # TestRegisterAfterLoad, TestLateRegisterRunsNoUserCode
+  Scenario: Close registration at load time
+    Given loading has already begun
+    When another configuration is registered
+    Then the late handle reports a registration error without running user code
+
+  # TestLoadRunsOnce, TestLoaderIsSafeForConcurrentUse, TestConcurrentLoadWaitsForTheResult
+  Scenario: Share one execution
+    Given multiple callers use one loader
+    When concurrent and repeated calls request loading
+    Then waiters observe one published result and processing runs once
+
+  # TestLoadReportsErrorsFromEveryValidConfig, TestInvalidRegistrationDoesNotHideOtherConfigs
+  Scenario: Preserve independent errors
+    Given invalid registrations and failing valid configurations
+    When the loader gathers problems
+    Then registration errors do not hide failures in other valid configurations
+
+  # TestNilLoaderOptionIsReported, TestEmptyLoaderLoads
+  Scenario: Construct an empty loader
+    Given no registrations
+    When Load runs with no options or a nil option
+    Then an empty loader succeeds and an invalid option is reported
+
+  # TestUserCodeMayUseTheLoaderWhileItLoads, TestPanicDuringLoadFinishesTheLoad
+  Scenario: Finish loading across callbacks
+    Given user code accesses loader state or panics
+    When the loader calls that code
+    Then state access does not deadlock and a panic leaves the loader in a terminal state
+
+  # TestConflictReportDoesNotDependOnRegistrationOrder, TestReportDoesNotDependOnRegistrationOrder, TestConflictStopsLoadBeforeDefaults
+  Scenario: Make conflicts deterministic
+    Given the same conflicting registrations in different orders
+    When the loader resolves their keys
+    Then conflicts precede defaults and reports are independent of registration order
+
+  # TestCopiedHandleSharesTypedResult, TestHandleRegistrationMetadata
+  Scenario: Keep handle identity
+    Given a typed registration and a copy of its handle
+    When the caller inspects ownership and reads the result
+    Then both handles refer to the same registration and typed result

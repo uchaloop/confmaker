@@ -12,6 +12,44 @@ import (
 	"github.com/uchaloop/secret/v2"
 )
 
+var schemaDefaultCalls atomic.Int32
+
+type recursivePointer *recursivePointer
+
+type pointerCycleConfig struct {
+	Value recursivePointer `env:"VALUE"`
+}
+
+type pointerCycleSliceConfig struct {
+	Values []recursivePointer `env:"VALUES"`
+}
+
+type pointerCycleMapConfig struct {
+	Values map[string]recursivePointer `env:"VALUES"`
+}
+
+type nestedRequiredConfig struct {
+	Host string `env:"HOST,nonempty"`
+}
+
+type schemaConfig struct {
+	Value countedByte `env:"VALUE"`
+}
+
+type schemaNested struct {
+	Left struct {
+		Value string `env:"VALUE"`
+	} `env:"prefix=LEFT_"`
+	Right struct {
+		Value string `env:"VALUE"`
+	} `env:"prefix=RIGHT_"`
+	Items []string `env:"ITEMS"`
+}
+
+type invalidDefaults struct {
+	Unsupported chan int `env:"UNSUPPORTED"`
+}
+
 func TestBindRejectsACollision(t *testing.T) {
 	type pool struct {
 		MaxConns int `env:"MAX_CONNS"`
@@ -92,9 +130,11 @@ func TestInstanceNameIsChecked(t *testing.T) {
 		})
 	}
 
-	for _, name := range []string{"", "service", "read-replica", "daemon_card_publish", "db.main", "pg2"} {
-		if err := checkName(name); err != nil {
-			t.Errorf("%q rejected: %v", name, err)
+	tests := []string{"", "service", "read-replica", "daemon_card_publish", "db.main", "pg2"}
+
+	for _, tt := range tests {
+		if err := checkName(tt); err != nil {
+			t.Errorf("%q rejected: %v", tt, err)
 		}
 	}
 }
@@ -104,32 +144,35 @@ func TestUnreadableTypeIsRefusedWhenBound(t *testing.T) {
 		Host string `env:"HOST"`
 	}
 
-	cases := map[string]func(*testing.T) error{
-		"a config in a slice": func(t *testing.T) error {
+	tests := []struct {
+		name string
+		run  func(*testing.T) error
+	}{
+		{name: "a dynamic value in a slice", run: func(t *testing.T) error {
 			return bindError[struct {
-				Shards []shard `env:"SHARDS"`
+				Shards []any `env:"SHARDS"`
 			}](t)
-		},
-		"a complex number": func(t *testing.T) error {
+		}},
+		{name: "a complex number", run: func(t *testing.T) error {
 			return bindError[struct {
 				Ratio complex128 `env:"RATIO"`
 			}](t)
-		},
-		"a byte slice": func(t *testing.T) error {
+		}},
+		{name: "a nested pointer", run: func(t *testing.T) error {
 			return bindError[struct {
-				Data []byte `env:"DATA"`
+				Data []**byte `env:"DATA"`
 			}](t)
-		},
-		"a map keyed by a struct": func(t *testing.T) error {
+		}},
+		{name: "a map keyed by a struct", run: func(t *testing.T) error {
 			return bindError[struct {
 				Weights map[shard]int `env:"WEIGHTS"`
 			}](t)
-		},
+		}},
 	}
 
-	for name, run := range cases {
-		t.Run(name, func(t *testing.T) {
-			if err := run(t); !strings.Contains(err.Error(), "field") {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.run(t); !strings.Contains(err.Error(), "field") {
 				t.Fatalf("the error does not name the field: %v", err)
 			}
 		})
@@ -200,24 +243,30 @@ func TestSecretCollectionsAreSensitive(t *testing.T) {
 			t.Fatal("collection not sensitive")
 		}
 	}
-	cfg, err := Load[config]("app", WithEnv(map[string]string{"APP_TOKENS": `["one","two"]`, "APP_VALUES": `{"key":"three"}`}))
+	cfg, err := Load[config](
+		"app",
+		WithEnv(map[string]string{"APP_TOKENS": `["one","two"]`, "APP_VALUES": `{"key":"three"}`}),
+	)
 	if err != nil || len(cfg.Tokens) != 2 || cfg.Values["key"].Reveal() != "three" {
 		t.Fatalf("collection load: %v", err)
 	}
 }
 
 func TestUnknownLoaderOptionIsRefused(t *testing.T) {
-	cases := map[string]string{
-		"misspelled required": "HOST,requred",
-		"wrong case":          "HOST,notempty",
-		"retired option":      "HOST,init",
+	tests := []struct {
+		name string
+		tag  string
+	}{
+		{name: "misspelled required", tag: "HOST,requred"},
+		{name: "wrong case", tag: "HOST,notempty"},
+		{name: "retired option", tag: "HOST,init"},
 	}
 
-	for name, tag := range cases {
-		t.Run(name, func(t *testing.T) {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			var err error
 
-			switch tag {
+			switch tt.tag {
 			case "HOST,requred":
 				err = bindError[struct {
 					Host string `env:"HOST,requred"`
@@ -239,30 +288,13 @@ func TestUnknownLoaderOptionIsRefused(t *testing.T) {
 	}
 }
 
-type recursivePointer *recursivePointer
-
-type pointerCycleConfig struct {
-	Value recursivePointer `env:"VALUE"`
-}
-
-type pointerCycleSliceConfig struct {
-	Values []recursivePointer `env:"VALUES"`
-}
-
-type pointerCycleMapConfig struct {
-	Values map[string]recursivePointer `env:"VALUES"`
-}
-
-type nestedRequiredConfig struct {
-	Host string `env:"HOST,nonempty"`
-}
-
 func checkPointerDeclaration[T any](t *testing.T) {
 	t.Helper()
 
 	variables, err := singleManifestForTest[T]("app")
 	problems := ConfigErrors(err)
-	if variables != nil || len(problems) == 0 || problems[0].Kind != ErrorDeclaration || problems[0].InstanceName != "app" {
+	if variables != nil || len(problems) == 0 || problems[0].Kind != ErrorDeclaration ||
+		problems[0].InstanceName != "app" {
 		t.Fatalf("expected declaration error, got %v, %v", variables, err)
 	}
 
@@ -296,7 +328,7 @@ func TestScalarPointersStillLoad(t *testing.T) {
 	}
 }
 
-func TestRecursiveJSONStructIsRejected(t *testing.T) {
+func TestDirectStructENVFieldIsRejected(t *testing.T) {
 	type node struct {
 		Value int
 		Next  *node
@@ -305,12 +337,6 @@ func TestRecursiveJSONStructIsRejected(t *testing.T) {
 		Root node `env:"ROOT"`
 	}](t)
 }
-
-type schemaConfig struct {
-	Value countedByte `env:"VALUE"`
-}
-
-var schemaDefaultCalls atomic.Int32
 
 func (c *schemaConfig) SetDefaults() { schemaDefaultCalls.Add(1) }
 
@@ -331,20 +357,12 @@ func TestLoaderLoadsWithoutEncoder(t *testing.T) {
 		t.Fatalf("value %v, %v, defaults calls %d", cfg.Value, err, schemaDefaultCalls.Load())
 	}
 
-	typo := WithEnv(map[string]string{"CONFXSCHEMA_VALUE": "abcd", "CONFXSCHEMA_VLAUE": "typo"})
-	if _, err := Load[schemaConfig]("confxschema", typo); err != nil {
+	if _, err := Load[schemaConfig](
+		"confxschema",
+		WithEnv(map[string]string{"CONFXSCHEMA_VALUE": "abcd", "CONFXSCHEMA_VLAUE": "typo"}),
+	); err != nil {
 		t.Fatalf("undeclared key affected loading: %v", err)
 	}
-}
-
-type schemaNested struct {
-	Left struct {
-		Value string `env:"VALUE"`
-	} `env:"prefix=LEFT_"`
-	Right struct {
-		Value string `env:"VALUE"`
-	} `env:"prefix=RIGHT_"`
-	Items []string `env:"ITEMS"`
 }
 
 func (c *schemaNested) SetDefaults() { c.Items = []string{"default"} }
@@ -365,13 +383,10 @@ func TestLoadersDoNotShareValues(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if first.Left.Value != "left" || second.Left.Value != "changed" || second.Right.Value != "right" || second.Items[0] != "default" {
+	if first.Left.Value != "left" || second.Left.Value != "changed" || second.Right.Value != "right" ||
+		second.Items[0] != "default" {
 		t.Fatalf("shared config or invalid paths: %+v, %+v", first, second)
 	}
-}
-
-type invalidDefaults struct {
-	Unsupported chan int `env:"UNSUPPORTED"`
 }
 
 func (*invalidDefaults) SetDefaults() { panic("invalid declaration must fail before defaults") }
@@ -398,11 +413,35 @@ func TestSupportedPointerBoundary(t *testing.T) {
 }
 
 func TestDeclarationGrammar(t *testing.T) {
-	for _, tag := range []string{"", ",required", "Host", "DB-HOST", "ПОРТ", "prefix=", "prefix=DB", "prefix=DB_,secret", "-,shared", "HOST,prefix=DB_", "PORT,", "PORT,,secret", "PORT, secret", "PORT,json", "PORT,Required", "PORT,secret,secret", "PORT,required,nonempty"} {
-		f := reflect.StructField{Name: "Value", Type: reflect.TypeFor[string](), Tag: reflect.StructTag("env:" + strconv.Quote(tag))}
+	tests := []string{
+		"",
+		",required",
+		"Host",
+		"DB-HOST",
+		"ПОРТ",
+		"prefix=",
+		"prefix=DB",
+		"prefix=DB_,secret",
+		"-,shared",
+		"HOST,prefix=DB_",
+		"PORT,",
+		"PORT,,secret",
+		"PORT, secret",
+		"PORT,json",
+		"PORT,Required",
+		"PORT,secret,secret",
+		"PORT,required,nonempty",
+	}
+
+	for _, tt := range tests {
+		f := reflect.StructField{
+			Name: "Value",
+			Type: reflect.TypeFor[string](),
+			Tag:  reflect.StructTag("env:" + strconv.Quote(tt)),
+		}
 		_, err := compileSchema(reflect.StructOf([]reflect.StructField{f}), "APP_", false)
 		if err == nil || !strings.Contains(err.Error(), "Value") {
-			t.Errorf("tag %q: %v", tag, err)
+			t.Errorf("tag %q: %v", tt, err)
 		}
 	}
 	for _, err := range []error{
@@ -422,7 +461,7 @@ func TestDeclarationGrammar(t *testing.T) {
 			Time time.Time `env:"prefix=T_"`
 		}](t),
 	} {
-		if ConfigErrors(err)[0].FieldPath == "" {
+		if len(ConfigErrors(err)[0].FieldPath) == 0 {
 			t.Errorf("missing declaration path: %v", err)
 		}
 	}
@@ -436,15 +475,21 @@ func TestSharedKeyResolution(t *testing.T) {
 		} `env:"prefix=POOL_,shared"`
 		User string `env:"SERVICE_USER,shared" envDefault:"ignored" envPrefix:"ignored"`
 	}
-	for _, tc := range []struct {
+	tests := []struct {
 		opts []ConfigOption
 		keys []string
 	}{
-		{nil, []string{"APP_SERVICE_HOST", "APP_POOL_2FA_SIZE", "APP_SERVICE_USER"}},
-		{[]ConfigOption{WithPrefix("EU_"), WithSharedFields()}, []string{"EU_SERVICE_HOST", "POOL_2FA_SIZE", "SERVICE_USER"}},
-	} {
-		vars := manifested[config](t, "app", tc.opts...)
-		if !reflect.DeepEqual(names(vars), tc.keys) || vars[0].Required || !vars[0].NotEmpty || vars[0].Description != " host " {
+		{keys: []string{"APP_SERVICE_HOST", "APP_POOL_2FA_SIZE", "APP_SERVICE_USER"}},
+		{
+			opts: []ConfigOption{WithPrefix("EU_"), WithSharedFields()},
+			keys: []string{"EU_SERVICE_HOST", "POOL_2FA_SIZE", "SERVICE_USER"},
+		},
+	}
+
+	for _, tt := range tests {
+		vars := manifested[config](t, "app", tt.opts...)
+		if !reflect.DeepEqual(names(vars), tt.keys) || vars[0].Required || !vars[0].NotEmpty ||
+			vars[0].Description != " host " {
 			t.Fatal(vars)
 		}
 	}
@@ -452,7 +497,10 @@ func TestSharedKeyResolution(t *testing.T) {
 		Host  string `env:"HOST"`
 		Other string `env:"APP_HOST,shared"`
 	}
-	if _, err := Manifest[collision]("app", WithSharedFields()); err == nil || !strings.Contains(err.Error(), "APP_HOST") || !strings.Contains(err.Error(), "Other") {
+	if _, err := Manifest[collision](
+		"app",
+		WithSharedFields(),
+	); err == nil || !strings.Contains(err.Error(), "APP_HOST") || !strings.Contains(err.Error(), "Other") {
 		t.Fatal(err)
 	}
 	type digit struct {
@@ -467,61 +515,77 @@ func TestInvalidRegistrationStopsBeforeSharedKeyDecode(t *testing.T) {
 	type other struct {
 		Token int `env:"TEST_VALUE"`
 	}
-	for _, register := range []func(*Loader){
-		func(l *Loader) {
+	tests := []struct {
+		name     string
+		register func(*Loader)
+	}{
+		{name: "invalid nested tag", register: func(l *Loader) {
 			l.Register[struct {
 				Auth struct {
 					Value string `env:"VALUE,secret"`
 				} `env:"prefix=TEST_" envDoc:"invalid"`
 			}]("")
-		},
-		func(l *Loader) {
+		}},
+		{name: "unsupported sibling", register: func(l *Loader) {
 			l.Register[struct {
 				Token  string   `env:"TEST_VALUE,secret"`
 				Broken chan int `env:"BROKEN"`
 			}]("")
-		},
-		func(l *Loader) {
+		}},
+		{name: "unsupported secret", register: func(l *Loader) {
 			l.Register[struct {
 				Token chan int `env:"TEST_VALUE,secret"`
 			}]("")
-		},
-		func(l *Loader) {
+		}},
+		{name: "secret pointer collection", register: func(l *Loader) {
 			l.Register[struct {
-				Token []*secret.Secret `env:"TEST_VALUE"`
+				Token []**secret.Secret `env:"TEST_VALUE"`
 			}]("")
-		},
-	} {
+		}},
+	}
+
+	orders := []struct {
+		name           string
+		isInvalidFirst bool
+	}{
+		{name: "valid first"},
+		{name: "invalid first", isInvalidFirst: true},
+	}
+
+	for _, tt := range tests {
 		const input = "private-value"
-		for _, invalidFirst := range []bool{false, true} {
-			l := MakeLoader(WithDiagnostics(), WithEnv(map[string]string{"TEST_VALUE": input}))
-			if invalidFirst {
-				register(l)
-			}
-			l.Register[other]("")
-			if !invalidFirst {
-				register(l)
-			}
-			err := l.Load()
-			var cause *strconv.NumError
-			if err == nil || errors.As(err, &cause) || strings.Contains(err.Error(), input) {
-				t.Fatalf("unsafe error %v", err)
-			}
-			var parse, declaration bool
-			for _, p := range ConfigErrors(err) {
-				parse = parse || p.Kind == ErrorParse && p.VariableName == "TEST_VALUE"
-				declaration = declaration || p.Kind == ErrorDeclaration
-			}
-			if parse || !declaration {
-				t.Fatalf("expected only declaration errors: %v", err)
-			}
-			for _, cfg := range l.Report().Configs {
-				for _, field := range cfg.Variables {
-					if field.Source != SourceUnknown || field.Status != VariableNotProcessed {
-						t.Fatalf("unexpected field processing: %+v", field)
+		for _, order := range orders {
+			t.Run(tt.name+"/"+order.name, func(t *testing.T) {
+				l := MakeLoader(WithDiagnostics(), WithEnv(map[string]string{"TEST_VALUE": input}))
+				if order.isInvalidFirst {
+					tt.register(l)
+				}
+				l.Register[other]("")
+				if !order.isInvalidFirst {
+					tt.register(l)
+				}
+				err := l.Load()
+				_, isExposed := errors.AsType[*strconv.NumError](err)
+				if err == nil || isExposed || strings.Contains(err.Error(), input) {
+					t.Fatalf("unsafe error %v", err)
+				}
+				var isParseError, isDeclarationError bool
+
+				for _, p := range ConfigErrors(err) {
+					isParseError = isParseError || p.Kind == ErrorParse && p.VariableName == "TEST_VALUE"
+					isDeclarationError = isDeclarationError || p.Kind == ErrorDeclaration
+				}
+				if isParseError || !isDeclarationError {
+					t.Fatalf("expected only declaration errors: %v", err)
+				}
+				for _, cfg := range l.Report().Configs {
+					for _, field := range cfg.Variables {
+						if field.Source != SourceUnknown || field.Status != VariableNotProcessed {
+							t.Fatalf("unexpected field processing: %+v", field)
+						}
 					}
 				}
-			}
+			})
 		}
 	}
 }

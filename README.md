@@ -8,9 +8,11 @@
 
 [Install](#installation) · [Quick start](#quick-start) · [Lifecycle](#how-it-works) · [Names and instances](#names-and-instances) · [Declarations](#env-declarations) · [Diagnostics](#errors-and-diagnostics) · [Manifest](#manifest-and-exports) · [Sensitive fields](#sensitive-fields) · [Testing](#testing) · [Reference](#reference)
 
-## Installation
+confmaker v3 requires Go 1.27.0 or later. For production builds, use the
+latest security patch of a supported Go release. On Go 1.27, use at least
+1.27.5 for the [JSON decoding fix](https://pkg.go.dev/vuln/GO-2026-7038).
 
-confmaker v3 requires Go **1.27.0** or later.
+## Installation
 
 ```sh
 go get github.com/uchaloop/confmaker/v3
@@ -152,17 +154,29 @@ field. A present collection replaces its default, including when empty.
 Custom text decoding takes precedence over custom JSON decoding. Supported
 collection types may implement their own JSON decoder.
 
-The schema rejects plain `[]byte` fields. A named byte slice can define its
-JSON representation with `UnmarshalJSONFrom` or `UnmarshalJSON`. Collections of
-structs require the element type to implement `encoding.TextUnmarshaler`;
-a slice of ordinary structs is rejected during schema checks.
+A struct held by value normally groups nested ENV fields. To bind a struct
+directly to one ENV key, implement `encoding.TextUnmarshaler`. A JSON decoder
+alone does not make a standalone struct an ENV field.
+
+JSON collections such as `[]Server` and `map[string]Server` can contain
+ordinary or recursive structs. Use JSON tags for their members. Only the
+collection declares an ENV variable. Byte slices and byte arrays use base64
+JSON strings by default. Pointer elements may be `null`. Pointer keys and
+nested pointers are unsupported. See [Sensitive fields](#sensitive-fields)
+for redaction across a collection.
 
 ## Errors and diagnostics
 
 `Load` aggregates problems. `ConfigErrors(err)` extracts structured kinds and
 configuration/field names; also handle the original error, since not every error
 is a `ConfigError`. Ordinary causes support `errors.Is` and `errors.As`.
-Sensitive parse causes are discarded.
+Error messages may change between releases. Use `ConfigErrors` and the `Kind`
+field for control flow. For ordinary JSON fields, `errors.AsType` can also
+extract a native JSON error and its JSON pointer.
+
+Sensitive parse errors retain `ErrorParse` and the variable name but discard
+the decoder cause. This applies to every registration reading the same key,
+including when a nested member makes the collection sensitive.
 
 ```go
 loader := confmaker.MakeLoader(confmaker.WithDiagnostics())
@@ -215,7 +229,10 @@ and [ManifestResult] for the result contract.
 JSON defaults with custom JSON or text encoders but no corresponding decoder are
 marked `unrenderable`. Custom JSON decoders without an encoder are also
 `unrenderable`; their ENV loading remains supported.
-Text types still use text methods in both directions.
+For types with a text decoder, confmaker renders scalar and JSON defaults
+with `encoding.TextAppender` when available. If `AppendText` fails, rendering
+fails without retrying `MarshalText`. Types that implement both methods
+should produce the same text and errors with either method.
 For paired custom codecs, the application owns their round-trip consistency;
 manifest generation does not execute decoders to verify it.
 
@@ -225,17 +242,12 @@ Import `github.com/uchaloop/confmaker/v3/confcli` to add
 `-describe=env|markdown|json` to your application:
 
 ```go
-described, err := confcli.Describe(
-	loader,
-	args,
-	writer,
-	confmaker.IncludeDefaults(),
-)
+isHandled, err := confcli.Describe(loader, args, writer, confmaker.IncludeDefaults())
 if err != nil {
 	return err
 }
 
-if described {
+if isHandled {
 	return nil
 }
 
@@ -256,11 +268,17 @@ whether to continue startup. For applications with their own flags, use
 
 ## Sensitive fields
 
-Use the secret tag or a type implementing `interface { IsSensitive() }`. The marker
-is inspected, never called; value and pointer receivers are recognized. Sensitive
-collection elements, map keys or map values mark the entire final key secret for every registration in this loader. No opt-out exists.
-The marker applies to a leaf ENV value. A marker on a nested configuration struct
-does not propagate to its child fields; mark each sensitive leaf explicitly.
+Mark a leaf with `env:"TOKEN,secret"` or implement `interface { IsSensitive() }`
+on its type. The loader recognizes value and pointer receivers without calling
+the method. For nested configuration structs, mark each sensitive leaf
+explicitly. Child fields do not inherit the parent marker.
+
+Inside a JSON collection, a sensitive element, map key, map value or member
+tagged `env:",secret"` marks the entire ENV key sensitive for every registration
+in the loader. For custom codecs the check includes private and JSON-ignored
+fields. Mark the key explicitly when a codec obtains secrets outside its
+declared fields.
+
 With `github.com/uchaloop/secret/v2` v2.2.0, declare a secret directly in the field type:
 
 ```go

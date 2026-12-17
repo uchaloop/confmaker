@@ -3,51 +3,51 @@ package confexport
 import (
 	"io"
 
-	c "github.com/uchaloop/confmaker/v3"
+	"github.com/uchaloop/confmaker/v3"
 )
 
-type testLoader struct{ *c.Loader }
+type testLoader struct{ *confmaker.Loader }
 
-func makeTestLoader(opts ...c.LoaderOption) *testLoader {
-	return &testLoader{Loader: c.MakeLoader(opts...)}
+type invalidDefaultText string
+
+func makeTestLoader(opts ...confmaker.LoaderOption) *testLoader {
+	return &testLoader{Loader: confmaker.MakeLoader(opts...)}
 }
 
 func (l *testLoader) WriteEnvExample(w io.Writer) error {
-	r, e := l.Manifest(c.IncludeDefaults())
-	if e != nil {
-		return e
+	manifest, err := l.Manifest(confmaker.IncludeDefaults())
+	if err != nil {
+		return err
 	}
 
-	return WriteEnvExample(w, r)
+	return WriteEnvExample(w, manifest)
 }
 
 func (l *testLoader) WriteManifestJSON(w io.Writer) error {
-	r, e := l.Manifest(c.IncludeDefaults())
-	if e != nil {
-		return e
+	manifest, err := l.Manifest(confmaker.IncludeDefaults())
+	if err != nil {
+		return err
 	}
 
-	return WriteJSON(w, r)
+	return WriteJSON(w, manifest)
 }
 
 func (l *testLoader) WriteManifestMarkdown(w io.Writer) error {
-	r, e := l.Manifest(c.IncludeDefaults())
-	if e != nil {
-		return e
+	manifest, err := l.Manifest(confmaker.IncludeDefaults())
+	if err != nil {
+		return err
 	}
 
-	return WriteMarkdown(w, r)
+	return WriteMarkdown(w, manifest)
 }
 
-func singleManifestForTest[T any](name string) ([]c.Variable, error) {
-	r, e := c.Manifest[T](name, c.IncludeDefaults())
-	if e != nil {
-		return nil, e
+func singleManifestForTest[T any](name string) ([]confmaker.Variable, error) {
+	manifest, err := confmaker.Manifest[T](name, confmaker.IncludeDefaults())
+	if err != nil {
+		return nil, err
 	}
 
-	return r.Configs[0].Variables, nil
+	return manifest.Configs[0].Variables, nil
 }
 
-type failingDefaultText string
-
-func (*failingDefaultText) UnmarshalText([]byte) error { return nil }
+func (*invalidDefaultText) UnmarshalText([]byte) error { return nil }

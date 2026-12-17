@@ -9,15 +9,18 @@ import (
 	"reflect"
 )
 
-func applyAndValidateContext[T any](ctx context.Context, cfg *T, fields []fieldSpec, name string, env environment, report *ConfigReport, onPanic func(error)) error {
-	if err := applyEnvironment(
-		ctx,
-		reflect.ValueOf(cfg).Elem(),
-		fields,
-		env,
-		report,
-		onPanic,
-	); err != nil {
+type environment map[string]string
+
+func applyAndValidateContext[T any](
+	ctx context.Context,
+	cfg *T,
+	fields []fieldSpec,
+	name string,
+	env environment,
+	report *ConfigReport,
+	onPanic func(error),
+) error {
+	if err := applyEnvironment(ctx, reflect.ValueOf(cfg).Elem(), fields, env, report, onPanic); err != nil {
 		return wrapConfigError(name, err)
 	}
 
@@ -27,20 +30,23 @@ func applyAndValidateContext[T any](ctx context.Context, cfg *T, fields []fieldS
 
 	if v, isOK := any(cfg).(interface{ Validate() error }); isOK {
 		if err := v.Validate(); err != nil {
-			return wrapConfigError(name, makeConfigError(
-				ErrorValidation,
-				"",
-				"",
-				err,
-			))
+			return wrapConfigError(name, makeConfigError(ErrorValidation, "", "", err))
 		}
 	}
 
 	return nil
 }
 
-func applyEnvironment(ctx context.Context, root reflect.Value, fieldSpecs []fieldSpec, env environment, report *ConfigReport, onPanic func(error)) error {
+func applyEnvironment(
+	ctx context.Context,
+	root reflect.Value,
+	fieldSpecs []fieldSpec,
+	env environment,
+	report *ConfigReport,
+	onPanic func(error),
+) error {
 	var errs []error
+
 	isFinished := false
 	defer func() {
 		if !isFinished && onPanic != nil {
@@ -55,6 +61,7 @@ func applyEnvironment(ctx context.Context, root reflect.Value, fieldSpecs []fiel
 		}
 		raw, isSet := env[field.Name]
 		var variable *VariableReport
+
 		if report != nil {
 			variable = &report.Variables[i]
 			variable.Status = VariableNotProcessed
@@ -121,10 +128,9 @@ func applyEnvironment(ctx context.Context, root reflect.Value, fieldSpecs []fiel
 	}
 
 	isFinished = true
+
 	return errors.Join(errs...)
 }
-
-type environment map[string]string
 
 func osEnvironment(regs []*registration) environment {
 	env := make(environment)
@@ -140,6 +146,7 @@ func osEnvironment(regs []*registration) environment {
 			}
 		}
 	}
+
 	return env
 }
 

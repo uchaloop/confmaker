@@ -12,13 +12,11 @@ type explicitNamedConfig struct {
 func TestExplicitNameAndPrefix(t *testing.T) {
 	t.Parallel()
 
-	env := map[string]string{
+	loader := MakeLoader(WithEnv(map[string]string{
 		"CONFXDEFAULT_HOST":         "primary",
 		"CONFXREPLICA_SERVICE_HOST": "replica",
 		"CONFXCUSTOM_HOST":          "custom",
-	}
-
-	loader := MakeLoader(WithEnv(env))
+	}))
 	primary := loader.Register[explicitNamedConfig]("confxdefault")
 	replica := loader.Register[explicitNamedConfig]("replica", WithPrefix("CONFXREPLICA_SERVICE_"))
 	custom := loader.Register[explicitNamedConfig]("confxcustom")
@@ -26,7 +24,11 @@ func TestExplicitNameAndPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for handle, want := range map[*Handle[explicitNamedConfig]]string{primary: "primary", replica: "replica", custom: "custom"} {
+	for handle, want := range map[*Handle[explicitNamedConfig]]string{
+		primary: "primary",
+		replica: "replica",
+		custom:  "custom",
+	} {
 		if cfg, err := handle.Value(); err != nil || cfg.Host != want {
 			t.Errorf("got %+v, %v, want host %q", cfg, err, want)
 		}
@@ -46,23 +48,31 @@ func TestExplicitNameAndPrefix(t *testing.T) {
 func TestMissingAndInvalidNames(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
+	tests := []struct {
 		name string
 		add  func(*Loader)
 		want string
 	}{
-		{"invalid name", func(l *Loader) { l.Register[explicitNamedConfig]("UPPER") }, "instance name"},
-		{"nil option", func(l *Loader) { l.Register[explicitNamedConfig]("app", nil) }, "option must not be nil"},
-		{"pointer type", func(l *Loader) { l.Register[*explicitNamedConfig]("") }, "must be a struct"},
+		{
+			name: "invalid name",
+			add:  func(l *Loader) { l.Register[explicitNamedConfig]("UPPER") },
+			want: "instance name",
+		},
+		{
+			name: "nil option",
+			add:  func(l *Loader) { l.Register[explicitNamedConfig]("app", nil) },
+			want: "option must not be nil",
+		},
+		{name: "pointer type", add: func(l *Loader) { l.Register[*explicitNamedConfig]("") }, want: "must be a struct"},
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			loader := MakeLoader(WithEnv(nil))
-			tc.add(loader)
+			tt.add(loader)
 			err := loader.Load()
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("got %v, want %q", err, tc.want)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("got %v, want %q", err, tt.want)
 			}
 		})
 	}
@@ -71,45 +81,57 @@ func TestMissingAndInvalidNames(t *testing.T) {
 func TestRegistrationErrorPrecedence(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
+	tests := []struct {
 		name         string
 		instanceName string
 		opts         []ConfigOption
+		isNilOption  bool
 		want         string
 	}{
-		{"nil option", "app", []ConfigOption{nil}, "a config option must not be nil"},
-		{"empty name", "", nil, "a config must be a struct, got int"},
-		{"invalid name", "INVALID", nil, "a config must be a struct, got int"},
-		{"invalid prefix", "valid", []ConfigOption{WithPrefix("")}, "a config must be a struct, got int"},
+		{
+			name:         "nil option",
+			instanceName: "app",
+			opts:         []ConfigOption{nil},
+			isNilOption:  true,
+			want:         "a config option must not be nil",
+		},
+		{name: "empty name", instanceName: "", opts: nil, want: "a config must be a struct, got int"},
+		{name: "invalid name", instanceName: "INVALID", opts: nil, want: "a config must be a struct, got int"},
+		{
+			name:         "invalid prefix",
+			instanceName: "valid",
+			opts:         []ConfigOption{WithPrefix("")},
+			want:         "a config must be a struct, got int",
+		},
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, manifestErr := singleManifestForTest[int](tc.instanceName, tc.opts...)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, manifestErr := singleManifestForTest[int](tt.instanceName, tt.opts...)
 			loader := MakeLoader(WithEnv(nil))
-			loader.Register[int](tc.instanceName, tc.opts...)
+			loader.Register[int](tt.instanceName, tt.opts...)
 			loaderErr := loader.Load()
 
 			loadOpts := []LoadOption{WithEnv(nil)}
-			for _, opt := range tc.opts {
+			for _, opt := range tt.opts {
 				loadOpts = append(loadOpts, opt)
 			}
 
-			_, loadErr := Load[int](tc.instanceName, loadOpts...)
+			_, loadErr := Load[int](tt.instanceName, loadOpts...)
 
 			for entry, err := range map[string]error{"Manifest": manifestErr, "Loader": loaderErr} {
-				if entry == "Manifest" && tc.name == "nil option" {
+				if entry == "Manifest" && tt.isNilOption {
 					if err == nil || len(ConfigErrors(err)) == 0 {
 						t.Fatal(err)
 					}
 					continue
 				}
-				if err == nil || err.Error() != tc.want {
-					t.Errorf("%s: got %v, want %q", entry, err, tc.want)
+				if err == nil || err.Error() != tt.want {
+					t.Errorf("%s: got %v, want %q", entry, err, tt.want)
 				}
 			}
-			wantLoad := tc.want
-			if tc.name == "nil option" {
+			wantLoad := tt.want
+			if tt.isNilOption {
 				wantLoad = "a load option must not be nil\na config must be a struct, got int"
 			}
 

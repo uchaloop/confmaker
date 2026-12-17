@@ -5,7 +5,7 @@ import (
 	json "encoding/json/v2"
 	"io"
 
-	c "github.com/uchaloop/confmaker/v3"
+	"github.com/uchaloop/confmaker/v3"
 )
 
 type configManifestJSON struct {
@@ -26,10 +26,23 @@ type variableJSON struct {
 	Format      string      `json:"format"`
 }
 
+type defaultJSON struct {
+	State confmaker.DefaultState `json:"state"`
+	Text  *string                `json:"text,omitzero"`
+}
+
+type problemJSON struct {
+	GoType       string              `json:"goType"`
+	Kind         confmaker.ErrorKind `json:"kind"`
+	InstanceName string              `json:"instanceName"`
+	VariableName string              `json:"variableName"`
+	FieldPath    string              `json:"fieldPath"`
+}
+
 // WriteJSON writes version 3 JSON from a prepared manifest. It preserves default
 // states and render problems without running user methods. Encoding failures
 // leave the writer untouched; writer errors may leave partial output.
-func WriteJSON(writer io.Writer, manifest c.ManifestResult) error {
+func WriteJSON(writer io.Writer, manifest confmaker.ManifestResult) error {
 	document := struct {
 		Version  int                  `json:"version"`
 		Configs  []configManifestJSON `json:"configs"`
@@ -60,8 +73,8 @@ func WriteJSON(writer io.Writer, manifest c.ManifestResult) error {
 			}
 
 			if variable.Secret {
-				field.Default.State = c.DefaultRedacted
-			} else if variable.Default.State == c.DefaultRendered {
+				field.Default.State = confmaker.DefaultRedacted
+			} else if variable.Default.State == confmaker.DefaultRendered {
 				field.Default.Text = &variable.Default.Text
 			}
 
@@ -97,17 +110,4 @@ func WriteJSON(writer io.Writer, manifest c.ManifestResult) error {
 	}
 
 	return nil
-}
-
-type defaultJSON struct {
-	State c.DefaultState `json:"state"`
-	Text  *string        `json:"text,omitzero"`
-}
-
-type problemJSON struct {
-	GoType       string      `json:"goType"`
-	Kind         c.ErrorKind `json:"kind"`
-	InstanceName string      `json:"instanceName"`
-	VariableName string      `json:"variableName"`
-	FieldPath    string      `json:"fieldPath"`
 }

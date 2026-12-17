@@ -5,7 +5,7 @@ import (
 	"io"
 	"strings"
 
-	c "github.com/uchaloop/confmaker/v3"
+	"github.com/uchaloop/confmaker/v3"
 )
 
 // WriteEnvExample writes a prepared manifest as a reference ENV template.
@@ -13,12 +13,12 @@ import (
 // A key used by multiple registrations is assigned only when all readers have
 // the same safe rendered default. No user code executes; writer errors may leave
 // partial output. This is not a promise of compatibility with every dotenv parser.
-func WriteEnvExample(writer io.Writer, manifest c.ManifestResult) error {
+func WriteEnvExample(writer io.Writer, manifest confmaker.ManifestResult) error {
 	defaults := make(map[string]string)
 	omitAssignment := make(map[string]bool)
 	for _, config := range manifest.Configs {
 		for _, variable := range config.Variables {
-			if variable.Secret || variable.Default.State != c.DefaultRendered {
+			if variable.Secret || variable.Default.State != confmaker.DefaultRendered {
 				omitAssignment[variable.Name] = true
 				continue
 			}
@@ -30,6 +30,7 @@ func WriteEnvExample(writer io.Writer, manifest c.ManifestResult) error {
 	}
 
 	var output strings.Builder
+
 	for _, config := range manifest.Configs {
 		fmt.Fprintf(&output, "# Configuration: %q\n", config.InstanceName)
 
@@ -50,13 +51,10 @@ func WriteEnvExample(writer io.Writer, manifest c.ManifestResult) error {
 			switch {
 			case !isEnvExampleVariableName(variable.Name):
 				fmt.Fprintf(&output, "# Variable %q: set through your environment.\n", variable.Name)
-			case !omitAssignment[variable.Name] && !variable.Secret && variable.Default.State == c.DefaultRendered && isEnvExampleDefaultSafe(variable.Default.Text):
-				fmt.Fprintf(
-					&output,
-					"%s=%s\n",
-					variable.Name,
-					variable.Default.Text,
-				)
+			case !omitAssignment[variable.Name] && !variable.Secret &&
+				variable.Default.State == confmaker.DefaultRendered &&
+				isEnvExampleDefaultSafe(variable.Default.Text):
+				fmt.Fprintf(&output, "%s=%s\n", variable.Name, variable.Default.Text)
 			default:
 				fmt.Fprintf(&output, "# %s=\n", variable.Name)
 			}
@@ -106,7 +104,8 @@ func isEnvExampleVariableName(name string) bool {
 	}
 
 	for i, char := range name {
-		if char == '_' || char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z' || i > 0 && char >= '0' && char <= '9' {
+		if char == '_' || char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z' ||
+			i > 0 && char >= '0' && char <= '9' {
 			continue
 		}
 
@@ -122,7 +121,8 @@ func isEnvExampleDefaultSafe(value string) bool {
 	}
 
 	for _, char := range value {
-		if char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z' || char >= '0' && char <= '9' || strings.ContainsRune("_./:@%+,-", char) {
+		if char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z' || char >= '0' && char <= '9' ||
+			strings.ContainsRune("_./:@%+,-", char) {
 			continue
 		}
 

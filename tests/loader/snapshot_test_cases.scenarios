@@ -1,0 +1,24 @@
+Feature: Loader snapshots and handle ownership
+
+  # TestHandleValueWithoutOwner
+  Scenario: Reading a missing handle
+    Given a nil handle, a zero handle and a registration rejected after loading
+    When the caller requests each value
+    Then each call returns the zero value and an error
+    And only the rejected registration returns ErrRegisteredAfterLoad
+
+  # TestSnapshotRegistrationIsolation
+  Scenario: Only registrations that inherit sensitivity need a copy
+    Given a public registration with two keys and a later secret reader of both keys
+    When the loader creates and sorts a snapshot
+    Then both keys are redacted for both readers
+    And unrelated registrations retain their descriptors
+    And the original order, fields and earlier manifest stay unchanged
+
+  # TestConcurrentRegistrationSnapshots
+  Scenario: Registration races with manifest generation and loading
+    Given two readers of shared secret keys and an invalid secret value
+    When callers register other configurations, request manifests and load concurrently
+    Then all snapshots redact both keys and each manifest can be edited independently
+    And load errors omit the raw value
+    And late registrations report ErrRegisteredAfterLoad

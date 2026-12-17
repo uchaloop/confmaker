@@ -8,6 +8,10 @@ import (
 	"github.com/uchaloop/confmaker/v3/confexport"
 )
 
+type endpoint struct {
+	URL string `env:"URL,nonempty" envDoc:"Service endpoint"`
+}
+
 func ExampleWriteEnvExample() {
 	document, err := confmaker.Manifest[struct {
 		Host string `env:"HOST"`
@@ -25,10 +29,6 @@ func ExampleWriteEnvExample() {
 	// Output:
 	// # Configuration: "app"
 	// # APP_HOST=
-}
-
-type endpoint struct {
-	URL string `env:"URL,nonempty" envDoc:"Service endpoint"`
 }
 
 func ExampleWriteMarkdown() {

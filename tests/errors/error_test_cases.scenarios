@@ -1,0 +1,19 @@
+Feature: Structured configuration errors
+
+  # TestStructuredLoadErrors, TestStructuredDeclarationsAndConflicts, TestConfigErrorsTraversal, TestStructuredLoadOptions
+  Scenario: Inspect multiple failures
+    Given option, declaration, conflict and load problems
+    When the caller traverses the returned errors
+    Then structured configuration problems remain identifiable across wrapped and joined errors
+
+  # TestStructuredValidationCause, TestScalarParseErrorsPreserveCause, TestDurationParseErrorPreservesCause, TestLoadPreservesCollectionParseCauses
+  Scenario: Preserve non-sensitive causes
+    Given a scalar, duration, collection or validator rejects input
+    When the loader wraps the failure
+    Then callers can inspect the original cause
+
+  # TestStructuredParseCauseAndSecret, TestStructuredDefaultRender
+  Scenario: Separate parse and rendering failures
+    Given a secret parse failure or an invalid default
+    When structured errors are collected
+    Then the error identifies the stage and protects sensitive parse details

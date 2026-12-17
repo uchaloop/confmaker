@@ -1,0 +1,19 @@
+Feature: Custom text values
+
+  # TestTextFieldsReplaceDefaults, TestCustomTypeParsesThroughItsOwnTextForm, TestCustomTypeKeepsItsDefaultAndRendersIt
+  Scenario: Read or retain a text default
+    Given a custom text type initialized by defaults
+    When the environment supplies text or omits the key
+    Then supplied text replaces the default and an omitted value retains its renderable representation
+
+  # TestCustomTypeReportsItsOwnParseError, TestCustomTypeIsValidatedByTheConfig
+  Scenario: Distinguish parsing and validation
+    Given custom text with syntax and domain constraints
+    When the decoder or configuration validator rejects it
+    Then the reported cause identifies the failing step
+
+  # TestCustomTypeInCollections, TestUntaggedStructFieldIsNotConfiguration, TestNestedConfigIsStillRefused
+  Scenario: Distinguish text elements from nested configuration
+    Given collections of text values, untagged ordinary structs and nested configuration collections
+    When the schema binds the fields
+    Then text elements are supported, ordinary untagged values are ignored and nested configurations require nesting by value

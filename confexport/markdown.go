@@ -5,14 +5,15 @@ import (
 	"io"
 	"strings"
 
-	c "github.com/uchaloop/confmaker/v3"
+	"github.com/uchaloop/confmaker/v3"
 )
 
 // WriteMarkdown writes a prepared manifest as escaped Markdown tables.
 // Unrenderable defaults are marked; no user methods or ENV reads occur.
 // Writer errors may leave partial output.
-func WriteMarkdown(writer io.Writer, manifest c.ManifestResult) error {
+func WriteMarkdown(writer io.Writer, manifest confmaker.ManifestResult) error {
 	var output strings.Builder
+
 	output.WriteString("# Configuration manifest\n")
 	shortTypes := make(map[string]string)
 	for _, config := range manifest.Configs {
@@ -28,11 +29,11 @@ func WriteMarkdown(writer io.Writer, manifest c.ManifestResult) error {
 		isAnonymous := strings.HasPrefix(config.GoType, "struct {") || config.GoType == "struct{}"
 		if isAnonymous {
 			title = "struct"
-		} else if shortTypes[title] == "" {
+		} else if len(shortTypes[title]) == 0 {
 			title = config.GoType
 		}
 		fmt.Fprintf(&output, "\n## %s", manifestMarkdownCode(title))
-		if config.InstanceName != "" {
+		if len(config.InstanceName) != 0 {
 			fmt.Fprintf(&output, " (%s)", manifestMarkdownCode(config.InstanceName))
 		}
 		output.WriteString("\n\n")
@@ -59,10 +60,10 @@ func WriteMarkdown(writer io.Writer, manifest c.ManifestResult) error {
 			}
 
 			defaultText := "—"
-			if variable.Default.State == c.DefaultUnrenderable {
+			if variable.Default.State == confmaker.DefaultUnrenderable {
 				defaultText = "Cannot render"
 			}
-			if !variable.Secret && (variable.Default.State == c.DefaultRendered) {
+			if !variable.Secret && (variable.Default.State == confmaker.DefaultRendered) {
 				defaultText = escapeManifestMarkdownText(variable.Default.Text)
 			}
 
@@ -96,6 +97,7 @@ func escapeManifestMarkdownText(value string) string {
 	value = strings.ReplaceAll(value, "\r\n", "\n")
 	value = strings.ReplaceAll(value, "\r", "\n")
 	var output strings.Builder
+
 	for _, char := range value {
 		switch {
 		case char == '\n':
@@ -126,11 +128,12 @@ func manifestMarkdownCode(value string) string {
 	return "`" + value + "`"
 }
 
-func shortType(config c.ConfigManifest) string {
-	if config.ShortGoType != "" {
+func shortType(config confmaker.ConfigManifest) string {
+	if len(config.ShortGoType) != 0 {
 		return config.ShortGoType
 	}
 	full := config.GoType
 	base, _, _ := strings.Cut(full, "[")
+
 	return full[strings.LastIndexByte(base, '/')+1:]
 }

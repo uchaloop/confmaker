@@ -31,6 +31,10 @@ type benchConfig struct {
 	Pool     benchPool         `env:"prefix=POOL_"`
 }
 
+type benchEndpoints struct {
+	Values []jsonEndpoint `env:"VALUES"`
+}
+
 func (c *benchConfig) SetDefaults() {
 	c.AppName = "bench"
 	c.Pool.MaxConns = 4
@@ -48,15 +52,32 @@ func BenchmarkManifest(b *testing.B) {
 }
 
 func BenchmarkLoadOne(b *testing.B) {
-	for _, scenario := range []string{"defaults", "populated", "missing-required"} {
-		b.Run(scenario, func(b *testing.B) {
-			env := map[string]string{}
-			if scenario != "missing-required" {
+	tests := []struct {
+		name              string
+		isPopulated       bool
+		isRequiredMissing bool
+	}{
+		{name: "defaults"},
+		{name: "populated", isPopulated: true},
+		{name: "missing-required", isRequiredMissing: true},
+	}
+	modes := []struct {
+		name       string
+		isCompiled bool
+	}{
+		{name: "compiled", isCompiled: true},
+		{name: "load"},
+	}
+
+	for _, tt := range tests {
+		b.Run(tt.name, func(b *testing.B) {
+			env := make(map[string]string)
+			if !tt.isRequiredMissing {
 				env["CONFXBENCH_HOST"] = "localhost"
 				env["CONFXBENCH_DATABASE"] = "test"
 			}
 
-			if scenario == "populated" {
+			if tt.isPopulated {
 				addBenchEnv(env, "CONFXBENCH_")
 			}
 
@@ -65,20 +86,31 @@ func BenchmarkLoadOne(b *testing.B) {
 				b.Fatal(err)
 			}
 
-			for _, mode := range []string{"compiled", "load"} {
-				b.Run(mode, func(b *testing.B) {
+			for _, mode := range modes {
+				b.Run(mode.name, func(b *testing.B) {
 					b.ReportAllocs()
 					for b.Loop() {
-						var cfg benchConfig
-						var err error
-						if mode == "compiled" {
+						var (
+							cfg benchConfig
+							err error
+						)
+
+						if mode.isCompiled {
 							setDefaults(&cfg)
-							err = applyAndValidateContext(context.Background(), &cfg, fields, "confxbench", env, nil, nil)
+							err = applyAndValidateContext(
+								context.Background(),
+								&cfg,
+								fields,
+								"confxbench",
+								env,
+								nil,
+								nil,
+							)
 						} else {
 							cfg, err = Load[benchConfig]("confxbench", WithEnv(env))
 						}
 
-						if scenario == "missing-required" {
+						if tt.isRequiredMissing {
 							if err == nil {
 								b.Fatal("missing required values were accepted")
 							}
@@ -93,21 +125,34 @@ func BenchmarkLoadOne(b *testing.B) {
 }
 
 func addBenchEnv(env map[string]string, prefix string) {
-	for name, value := range map[string]string{
-		"HOST": "localhost", "DATABASE": "test",
-		"USER": "app", "PASSWORD": "benchmark-secret", "APP_NAME": "worker",
-		"BROKERS": `["a:9092","b:9092","c:9092"]`, "LABELS": `{"env":"test","team":"core"}`,
-		"POOL_MAX_CONNS": "20", "POOL_MIN_CONNS": "2", "POOL_MIN_IDLE_CONNS": "1",
-		"POOL_MAX_CONN_LIFETIME": "1h", "POOL_MAX_CONN_IDLE_TIME": "5m", "POOL_HEALTH_PERIOD": "30s",
-	} {
-		env[prefix+name] = value
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{name: "HOST", value: "localhost"},
+		{name: "DATABASE", value: "test"},
+		{name: "USER", value: "app"},
+		{name: "PASSWORD", value: "benchmark-secret"},
+		{name: "APP_NAME", value: "worker"},
+		{name: "BROKERS", value: `["a:9092","b:9092","c:9092"]`},
+		{name: "LABELS", value: `{"env":"test","team":"core"}`},
+		{name: "POOL_MAX_CONNS", value: "20"},
+		{name: "POOL_MIN_CONNS", value: "2"},
+		{name: "POOL_MIN_IDLE_CONNS", value: "1"},
+		{name: "POOL_MAX_CONN_LIFETIME", value: "1h"},
+		{name: "POOL_MAX_CONN_IDLE_TIME", value: "5m"},
+		{name: "POOL_HEALTH_PERIOD", value: "30s"},
+	}
+
+	for _, tt := range tests {
+		env[prefix+tt.name] = tt.value
 	}
 }
 
 func BenchmarkLoader(b *testing.B) {
 	const instances = 6
 
-	env := map[string]string{}
+	env := make(map[string]string)
 	names := make([]string, instances)
 	for i := range names {
 		names[i] = fmt.Sprintf("confxbench%d", i)
@@ -148,14 +193,11 @@ func BenchmarkMapField(b *testing.B) {
 
 	raw := "{" + strings.Join(parts, ",") + "}"
 
-	parse, err := jsonParser(reflect.TypeFor[map[string]string]())
-	if err != nil {
-		b.Fatal(err)
-	}
-
+	parse := jsonParser(reflect.TypeFor[map[string]string]())
 	b.ReportAllocs()
 	for b.Loop() {
 		var target map[string]string
+
 		if err := parse(reflect.ValueOf(&target).Elem(), raw); err != nil {
 			b.Fatal(err)
 		}
@@ -163,9 +205,20 @@ func BenchmarkMapField(b *testing.B) {
 }
 
 func BenchmarkLoadDiagnostics(b *testing.B) {
+	tests := []struct {
+		name              string
+		isReceiverEnabled bool
+		isHandlerEnabled  bool
+	}{
+		{name: "disabled"},
+		{name: "receiver", isReceiverEnabled: true},
+		{name: "handler", isHandlerEnabled: true},
+		{name: "both", isReceiverEnabled: true, isHandlerEnabled: true},
+	}
+
 	for _, count := range []int{1, 8} {
-		for _, mode := range []string{"disabled", "receiver", "handler", "both"} {
-			b.Run(fmt.Sprintf("%d/%s", count, mode), func(b *testing.B) {
+		for _, tt := range tests {
+			b.Run(fmt.Sprintf("%d/%s", count, tt.name), func(b *testing.B) {
 				names := make([]string, count)
 				env := make(map[string]string, count*2)
 				for i := range names {
@@ -181,11 +234,11 @@ func BenchmarkLoadDiagnostics(b *testing.B) {
 
 				for b.Loop() {
 					options := []LoaderOption{envOption}
-					if mode == "receiver" || mode == "both" {
+					if tt.isReceiverEnabled {
 						options = append(options, WithDiagnostics())
 					}
 
-					if mode == "handler" || mode == "both" {
+					if tt.isHandlerEnabled {
 						options = append(options, handlerOption)
 					}
 
@@ -201,4 +254,141 @@ func BenchmarkLoadDiagnostics(b *testing.B) {
 			})
 		}
 	}
+}
+
+func BenchmarkSnapshotRegistrations(b *testing.B) {
+	type reader struct {
+		Token string `env:"TOKEN,shared"`
+		Host  string `env:"HOST"`
+		Port  int    `env:"PORT"`
+	}
+	type sensitive struct {
+		Token string `env:"TOKEN,shared,secret"`
+	}
+
+	tests := []struct {
+		name            string
+		readers         int
+		shared          int
+		isSecretPresent bool
+	}{
+		{name: "plain", readers: 4, shared: 0, isSecretPresent: false},
+		{name: "local", readers: 3, shared: 0, isSecretPresent: true},
+		{name: "partial", readers: 3, shared: 1, isSecretPresent: true},
+		{name: "all-readers", readers: 3, shared: 3, isSecretPresent: true},
+		{name: "many-partial", readers: 31, shared: 1, isSecretPresent: true},
+		{name: "many-all-readers", readers: 31, shared: 31, isSecretPresent: true},
+	}
+
+	for _, tt := range tests {
+		b.Run(tt.name, func(b *testing.B) {
+			loader := MakeLoader(WithEnv(nil))
+			for i := range tt.readers {
+				name := fmt.Sprintf("reader%d", i)
+				if i < tt.shared {
+					loader.Register[reader](name, WithSharedFields())
+				} else {
+					loader.Register[reader](name)
+				}
+			}
+			if tt.isSecretPresent {
+				loader.Register[sensitive]("sensitive", WithSharedFields())
+			}
+			if _, err := loader.Manifest(); err != nil {
+				b.Fatal(err)
+			}
+
+			b.ReportAllocs()
+			for b.Loop() {
+				snapshotRegistrations(loader.registrations)
+			}
+		})
+	}
+}
+
+func (cfg *benchEndpoints) SetDefaults() {
+	cfg.Values = []jsonEndpoint{{Host: "local", Delay: time.Second}}
+}
+
+func BenchmarkJSONStructCollections(b *testing.B) {
+	b.Run("Register", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			loader := MakeLoader()
+			loader.Register[benchEndpoints]("")
+		}
+	})
+	for _, size := range []int{1, 32} {
+		b.Run(fmt.Sprintf("Load/%d", size), func(b *testing.B) {
+			const item = `{"host":"local","delay":"1s"},`
+
+			raw := "[" + strings.TrimSuffix(strings.Repeat(item, size), ",") + "]"
+			opt := WithEnv(map[string]string{"VALUES": raw})
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := Load[benchEndpoints]("", opt); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+	b.Run("Manifest", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := Manifest[benchEndpoints]("", IncludeDefaults()); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+func benchmarkRegistration[T any](b *testing.B) {
+	b.Helper()
+	b.ReportAllocs()
+	for b.Loop() {
+		loader := MakeLoader()
+		loader.Register[T]("")
+	}
+}
+
+func BenchmarkFieldRegistration(b *testing.B) {
+	type scalars struct {
+		Host      string        `env:"HOST"`
+		Port      int           `env:"PORT"`
+		IsEnabled bool          `env:"ENABLED"`
+		Timeout   time.Duration `env:"TIMEOUT"`
+		Retries   uint16        `env:"RETRIES"`
+		Ratio     float64       `env:"RATIO"`
+		Name      *string       `env:"NAME"`
+		Limit     *int          `env:"LIMIT"`
+	}
+
+	b.Run("Scalars", benchmarkRegistration[scalars])
+	b.Run("Mixed", benchmarkRegistration[benchConfig])
+	b.Run("Collection", benchmarkRegistration[benchEndpoints])
+}
+
+func benchmarkKeyLoad[K comparable](b *testing.B) {
+	type config struct {
+		Values map[K]int `env:"VALUES"`
+	}
+
+	parts := make([]string, 64)
+	for i := range parts {
+		parts[i] = fmt.Sprintf(`"%d":1`, i)
+	}
+	opt := WithEnv(map[string]string{"VALUES": "{" + strings.Join(parts, ",") + "}"})
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := Load[config]("", opt); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkJSONMapKeys(b *testing.B) {
+	b.Run("String", benchmarkKeyLoad[string])
+	b.Run("JSON", benchmarkKeyLoad[jsonFloatKey])
+	b.Run("Stream", benchmarkKeyLoad[streamFloatKey])
 }

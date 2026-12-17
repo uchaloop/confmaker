@@ -1,0 +1,40 @@
+Feature: Cancellation and shared load results
+
+  # TestLoadContextPreCanceled, TestLoadContextPublishedResult
+  Scenario: Respect execution boundaries
+    Given a canceled context before work or after publication
+    When LoadContext is called
+    Then pre-canceled work does not run and a completed load retains its result
+
+  # TestLoadContextWaiterCanceled, TestLoadContextOwnerCanceled
+  Scenario: Distinguish a waiter from the owner
+    Given one active load and another caller waiting
+    When either context is canceled
+    Then a waiter can leave without stopping the owner while owner cancellation affects the shared result
+
+  # TestLoadContextRetainsEarlierErrors, TestLoadContextCancellationReportBoundaries
+  Scenario: Keep completed diagnostics
+    Given some fields have already produced problems
+    When cancellation interrupts the remaining work
+    Then earlier errors survive and the report distinguishes completed and interrupted work
+
+  # TestLoadContextBuiltinCanceledBeforeValidate, TestLoadContextCanceledDuringUnmarshalText
+  Scenario: Stop before validation
+    Given a built-in field or a custom text decoder
+    When the context is canceled during field processing
+    Then validation does not run and a canceled decoder is not retried on the next load
+
+  # TestLoadContextPanicDuringCancellationCheck
+  Scenario: An error matcher panics while finalizing a canceled load
+    Given a validator cancels the context and returns an error with a custom Is method
+    When the final cancellation check panics with diagnostics enabled or disabled
+    Then the initiating call propagates the original panic
+    And later loads and registered handles return ErrLoadPanicked
+    And enabled diagnostics record LoadPanicked without calling the handler
+
+  # TestLoadContextWrappedPanicError
+  Scenario: A validator returns a wrapped panic marker normally
+    Given validation returns an error wrapping ErrLoadPanicked
+    When the loader finishes without a panic
+    Then the report records a failed load and the handler runs once
+    And the validation cause remains accessible through errors.Is

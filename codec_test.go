@@ -10,11 +10,17 @@ import (
 	"github.com/uchaloop/secret/v2"
 )
 
+type floatStructKey struct{ Number float64 }
+
+type pointerRendered struct{ n int }
+
+type pointerMarshaled struct{ n int }
+
+type countedByte uint8
+
 func (k floatStructKey) MarshalText() ([]byte, error) {
 	return []byte(strconv.FormatFloat(k.Number, 'g', -1, 64)), nil
 }
-
-type floatStructKey struct{ Number float64 }
 
 func (k *floatStructKey) UnmarshalText(text []byte) error {
 	number, err := strconv.ParseFloat(string(text), 64)
@@ -51,9 +57,11 @@ func TestParseScalars(t *testing.T) {
 	})
 
 	t.Run("bool", func(t *testing.T) {
-		for _, raw := range []string{"true", "1", "T", "FALSE"} {
-			if _, err := parseInto[bool](t, raw); err != nil {
-				t.Errorf("%q rejected: %v", raw, err)
+		tests := []string{"true", "1", "T", "FALSE"}
+
+		for _, tt := range tests {
+			if _, err := parseInto[bool](t, tt); err != nil {
+				t.Errorf("%q rejected: %v", tt, err)
 			}
 		}
 
@@ -96,17 +104,40 @@ func TestParseScalars(t *testing.T) {
 }
 
 func TestParseRejectsOutOfRange(t *testing.T) {
-	cases := map[string]func() error{
-		"int8 overflow":  func() error { _, err := parseInto[int8](t, "200"); return err },
-		"uint negative":  func() error { _, err := parseInto[uint](t, "-1"); return err },
-		"int32 overflow": func() error { _, err := parseInto[int32](t, "3000000000"); return err },
-		"not a number":   func() error { _, err := parseInto[int](t, "12a"); return err },
-		"empty int":      func() error { _, err := parseInto[int](t, ""); return err },
+	tests := []struct {
+		name string
+		run  func() error
+	}{
+		{name: "int8 overflow", run: func() error {
+			_, err := parseInto[int8](t, "200")
+
+			return err
+		}},
+		{name: "uint negative", run: func() error {
+			_, err := parseInto[uint](t, "-1")
+
+			return err
+		}},
+		{name: "int32 overflow", run: func() error {
+			_, err := parseInto[int32](t, "3000000000")
+
+			return err
+		}},
+		{name: "not a number", run: func() error {
+			_, err := parseInto[int](t, "12a")
+
+			return err
+		}},
+		{name: "empty int", run: func() error {
+			_, err := parseInto[int](t, "")
+
+			return err
+		}},
 	}
 
-	for name, run := range cases {
-		if err := run(); err == nil {
-			t.Errorf("%s: accepted", name)
+	for _, tt := range tests {
+		if err := tt.run(); err == nil {
+			t.Errorf("%s: accepted", tt.name)
 		}
 	}
 }
@@ -148,15 +179,15 @@ func TestParseSlices(t *testing.T) {
 	}
 }
 
-func TestParseRejectsByteSlice(t *testing.T) {
-	_, err := parseInto[[]byte](t, "abc")
-	if err == nil {
-		t.Fatal("a byte slice was accepted; its text form is ambiguous")
+func TestParseByteSlice(t *testing.T) {
+	data, err := parseInto[[]byte](t, `"YWJj"`)
+	if err != nil || string(data) != "abc" {
+		t.Fatal(data, err)
+	}
+	if _, err := parseInto[[]byte](t, `"!"`); err == nil {
+		t.Fatal("accepted invalid base64")
 	}
 
-	if !strings.Contains(err.Error(), "string") {
-		t.Fatalf("the error does not point at the alternative: %v", err)
-	}
 }
 
 func TestParseMaps(t *testing.T) {
@@ -194,8 +225,6 @@ func TestParseRejectsUnsupportedKind(t *testing.T) {
 	}
 }
 
-type pointerRendered struct{ n int }
-
 func (p pointerRendered) MarshalText() ([]byte, error) { return []byte(strconv.Itoa(p.n)), nil }
 
 func (p *pointerRendered) UnmarshalText(text []byte) error {
@@ -204,8 +233,6 @@ func (p *pointerRendered) UnmarshalText(text []byte) error {
 
 	return err
 }
-
-type pointerMarshaled struct{ n int }
 
 func (p *pointerMarshaled) MarshalText() ([]byte, error) { return []byte(strconv.Itoa(p.n)), nil }
 
@@ -217,16 +244,21 @@ func (p *pointerMarshaled) UnmarshalText(text []byte) error {
 }
 
 func TestRenderNilPointer(t *testing.T) {
-	for name, value := range map[string]any{
-		"time":            (*time.Time)(nil),
-		"declared text":   (*pointerRendered)(nil),
-		"plain":           (*int)(nil),
-		"nested pointers": (**int)(nil),
-	} {
-		t.Run(name, func(t *testing.T) {
-			got, err := renderValue(reflect.ValueOf(value))
+	tests := []struct {
+		name  string
+		value any
+	}{
+		{name: "time", value: (*time.Time)(nil)},
+		{name: "declared text", value: (*pointerRendered)(nil)},
+		{name: "plain", value: (*int)(nil)},
+		{name: "nested pointers", value: (**int)(nil)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := renderValue(reflect.ValueOf(tt.value))
 			if err != nil || len(got) != 0 {
-				t.Fatalf("nil %T rendered as %q", value, got)
+				t.Fatalf("nil %T rendered as %q", tt.value, got)
 			}
 		})
 	}
@@ -240,8 +272,6 @@ func TestRenderPointerReceiverText(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "7")
 	}
 }
-
-type countedByte uint8
 
 func (c *countedByte) UnmarshalText(text []byte) error {
 	*c = countedByte(len(text))
@@ -271,5 +301,18 @@ func TestPointerToAnUnreadableTypeIsRefused(t *testing.T) {
 func TestParseRejectsABadFloat(t *testing.T) {
 	if _, err := parseInto[float32](t, "2.5.1"); err == nil {
 		t.Error("a malformed float was accepted")
+	}
+}
+
+func TestInvalidFieldCodec(t *testing.T) {
+	t.Parallel()
+
+	type config struct {
+		Token chan int `env:"TOKEN,secret"`
+	}
+
+	codec, err := makeFieldCodec(reflect.TypeFor[config]().Field(0))
+	if err == nil || !reflect.ValueOf(codec).IsZero() {
+		t.Fatalf("expected a zero codec and an error, got format %q and %v", codec.format, err)
 	}
 }

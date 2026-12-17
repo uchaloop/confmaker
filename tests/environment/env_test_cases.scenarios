@@ -1,0 +1,19 @@
+Feature: Environment selection
+
+  # TestWithEnvIsTheWholeEnvironment, TestWithEnvCopiesTheMap, TestWithEnvNilIsEmpty, TestWithEnvGivenTwiceIsReported
+  Scenario: Replace the environment
+    Given a supplied map, a nil map or duplicate WithEnv options
+    When the loader resolves its source
+    Then it copies the supplied map without process fallback, treats nil as empty and reports duplicate options
+
+  # TestProcessEnvironmentIsTakenOnce, TestProcessEnvironmentPreservesEqualsInValues
+  Scenario: Snapshot process values
+    Given an environment value containing equals signs
+    When the loader reads the process environment
+    Then it takes one snapshot and preserves everything after the first separator
+
+  # TestCheckAcceptsDeclaredVariables, TestIgnoreUndeclaredKeys, TestSharedFieldRegistrations
+  Scenario: Resolve declared keys
+    Given shared and unrelated environment keys
+    When registered fields read the snapshot
+    Then declared shared readers can use the same key and undeclared keys are ignored

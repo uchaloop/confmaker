@@ -87,6 +87,42 @@ type LoadProblem struct {
 	FieldPath    string
 }
 
+func makeLoadReport(registrations []*registration) *LoadReport {
+	report := &LoadReport{
+		State:   LoadInProgress,
+		Configs: make([]ConfigReport, len(registrations)),
+	}
+
+	for i, registration := range registrations {
+		configReport := ConfigReport{
+			InstanceName: registration.instanceName,
+			GoType:       registration.goType,
+			Status:       ConfigNotProcessed,
+		}
+
+		if registration.err != nil {
+			configReport.Status = ConfigFailed
+		}
+
+		if len(registration.fields) != 0 {
+			configReport.Variables = make([]VariableReport, len(registration.fields))
+		}
+
+		for index, field := range registration.fields {
+			configReport.Variables[index] = VariableReport{
+				Name:      field.Name,
+				FieldPath: field.field,
+				Source:    SourceUnknown,
+				Status:    VariableNotProcessed,
+			}
+		}
+
+		report.Configs[i] = configReport
+	}
+
+	return report
+}
+
 // Report returns an independent snapshot without starting or waiting for a load.
 // Without collection it returns LoadDisabled. With collection enabled it returns
 // LoadNotStarted before loading and LoadInProgress during loading, with no details
@@ -153,45 +189,9 @@ func WithDiagnosticHandler(handler func(LoadReport)) LoaderOption {
 	})
 }
 
-func makeLoadReport(registrations []*registration) *LoadReport {
-	report := &LoadReport{
-		State:   LoadInProgress,
-		Configs: make([]ConfigReport, len(registrations)),
-	}
-
-	for i, registration := range registrations {
-		configReport := ConfigReport{
-			InstanceName: registration.instanceName,
-			GoType:       registration.goType,
-			Status:       ConfigNotProcessed,
-		}
-
-		if registration.err != nil {
-			configReport.Status = ConfigFailed
-		}
-
-		if len(registration.fields) != 0 {
-			configReport.Variables = make([]VariableReport, len(registration.fields))
-		}
-
-		for index, field := range registration.fields {
-			configReport.Variables[index] = VariableReport{
-				Name:      field.Name,
-				FieldPath: field.field,
-				Source:    SourceUnknown,
-				Status:    VariableNotProcessed,
-			}
-		}
-
-		report.Configs[i] = configReport
-	}
-
-	return report
-}
-
-func setLoadReportState(report *LoadReport, err error) {
+func setLoadReportState(report *LoadReport, err error, isCompleted bool) {
 	switch {
-	case err == ErrLoadPanicked:
+	case !isCompleted:
 		report.State = LoadPanicked
 	case err != nil:
 		report.State = LoadFailed
@@ -228,10 +228,14 @@ func setConfigReportStatus(report *ConfigReport, ctx context.Context, err error)
 		return
 	}
 
-	if err == nil || ctx.Err() == nil || !errors.Is(err, ctx.Err()) {
+	if err == nil {
 		report.Status = ConfigSucceeded
-		if err != nil {
-			report.Status = ConfigFailed
-		}
+
+		return
 	}
+	if cause := ctx.Err(); cause != nil && errors.Is(err, cause) {
+		return
+	}
+
+	report.Status = ConfigFailed
 }

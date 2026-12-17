@@ -5,6 +5,15 @@ import (
 	"reflect"
 )
 
+// DescribeOption configures the single-configuration Manifest operation.
+type DescribeOption interface{ describeOption() }
+
+// ManifestOption configures optional manifest evaluation, never loading.
+type ManifestOption interface {
+	DescribeOption
+	applyManifest(*manifestSettings)
+}
+
 // DefaultState describes evaluation without claiming an explicit default exists.
 type DefaultState string
 
@@ -50,15 +59,6 @@ type ManifestProblem struct {
 	GoType, InstanceName, VariableName, FieldPath string
 }
 
-// DescribeOption configures the single-configuration Manifest operation.
-type DescribeOption interface{ describeOption() }
-
-// ManifestOption configures optional manifest evaluation, never loading.
-type ManifestOption interface {
-	DescribeOption
-	applyManifest(*manifestSettings)
-}
-
 type manifestSettings struct{ isDefaultsIncluded bool }
 
 type manifestOption func(*manifestSettings)
@@ -82,14 +82,10 @@ func IncludeDefaults() ManifestOption {
 // require user defaults and marshalers to support concurrent invocation.
 func (l *Loader) Manifest(opts ...ManifestOption) (ManifestResult, error) {
 	var settings manifestSettings
+
 	for _, o := range opts {
 		if o == nil {
-			return ManifestResult{}, makeConfigError(
-				ErrorDeclaration,
-				"",
-				"",
-				errors.New("nil manifest option"),
-			)
+			return ManifestResult{}, makeConfigError(ErrorDeclaration, "", "", errors.New("nil manifest option"))
 		}
 		o.applyManifest(&settings)
 	}
@@ -97,8 +93,7 @@ func (l *Loader) Manifest(opts ...ManifestOption) (ManifestResult, error) {
 	regs := snapshotRegistrations(l.registrations)
 	l.mu.Unlock()
 	sortRegistrations(regs)
-	errs := appendRegistrationErrors(nil, regs, nil)
-	if err := errors.Join(errs...); err != nil {
+	if err := errors.Join(appendRegistrationErrors(nil, regs, nil)...); err != nil {
 		return ManifestResult{}, err
 	}
 
@@ -143,8 +138,11 @@ func (l *Loader) Manifest(opts ...ManifestOption) (ManifestResult, error) {
 // values such as IncludeDefaults. It resolves final ENV keys during registration
 // but does not load the configuration or evaluate defaults unless requested.
 func Manifest[T any](name string, opts ...DescribeOption) (ManifestResult, error) {
-	var configs []ConfigOption
-	var manifests []ManifestOption
+	var (
+		configs   []ConfigOption
+		manifests []ManifestOption
+	)
+
 	for _, o := range opts {
 		switch o := o.(type) {
 		case ConfigOption:
@@ -152,23 +150,20 @@ func Manifest[T any](name string, opts ...DescribeOption) (ManifestResult, error
 		case ManifestOption:
 			manifests = append(manifests, o)
 		default:
-			return ManifestResult{}, makeConfigError(
-				ErrorDeclaration,
-				"",
-				"",
-				errors.New("nil description option"),
-			)
+			return ManifestResult{}, makeConfigError(ErrorDeclaration, "", "", errors.New("nil description option"))
 		}
 	}
 
 	l := MakeLoader()
 	l.Register[T](name, configs...)
+
 	return l.Manifest(manifests...)
 }
 
 func evaluateDefaults(d descriptor, variables []Variable) []ManifestProblem {
 	root := reflect.ValueOf(d.defaults()).Elem()
 	var problems []ManifestProblem
+
 	for i, f := range d.fields {
 		if f.IsSecret {
 			continue
@@ -192,5 +187,6 @@ func evaluateDefaults(d descriptor, variables []Variable) []ManifestProblem {
 			variables[i].Default = DefaultInfo{State: DefaultRendered, Text: text}
 		}
 	}
+
 	return problems
 }

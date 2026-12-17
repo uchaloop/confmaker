@@ -1,0 +1,25 @@
+Feature: Environment templates
+
+  # TestWriteEnvExample, TestWriteEnvExampleEscapesCommentContent, TestEnvExampleRequiredPlaceholder
+  Scenario: Write safe documentation
+    Given multiline comments and a required endpoint
+    When the exporter writes a template
+    Then comment content stays commented and a required endpoint without a default has a commented placeholder
+
+  # TestEnvExampleAssignmentSyntax, TestEnvExampleVariableNames
+  Scenario: Emit valid assignments
+    Given variable names and values with special characters
+    When the exporter selects active assignments
+    Then only safe names and values appear as executable assignments
+
+  # TestEnvExampleSharedDefaultConflict, TestSharedDefaultMustBeRenderableByEveryRegistration
+  Scenario: Require agreement on shared defaults
+    Given registrations sharing a key disagree or cannot all render its default
+    When the exporter writes the shared variable
+    Then it does not publish an ambiguous default as an active assignment
+
+  # TestWriteEnvExampleErrors
+  Scenario: Propagate template failures
+    Given an invalid manifest or a failed or short write
+    When the caller exports an environment example
+    Then invalid input produces no output and writer errors reach the caller

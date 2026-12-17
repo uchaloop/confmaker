@@ -1,0 +1,7 @@
+Feature: Invalid map defaults
+
+  # TestNonReflexiveMapDefaultExports
+  Scenario: Omit non-reflexive keys
+    Given a default map with a key that does not equal itself
+    When the manifest and exporters process the default
+    Then the problem is recorded and the invalid value is absent from output

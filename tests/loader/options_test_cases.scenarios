@@ -1,0 +1,7 @@
+Feature: Registration options
+
+  # TestExplicitNameAndPrefix, TestMissingAndInvalidNames, TestRegistrationErrorPrecedence
+  Scenario: Resolve names before loading
+    Given explicit names and prefixes or missing and invalid names
+    When the loader resolves registration settings
+    Then valid overrides apply and conflicting errors follow registration precedence

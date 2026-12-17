@@ -1,0 +1,19 @@
+Feature: Command-line descriptions
+
+  # TestDescribeFlag, TestDescribeFlagInvalidOrAbsent
+  Scenario: Keep flag sets independent
+    Given separate flag sets and an optional description format
+    When the caller parses flags and writes the selected description
+    Then only a valid request selects output and other flag sets retain their own state
+
+  # TestDescribe, TestDescribeArguments
+  Scenario: Handle description arguments
+    Given no arguments, help, a format or invalid arguments
+    When Describe processes the command line
+    Then empty input remains unhandled, help and valid formats are handled without loading and invalid arguments fail
+
+  # TestDescribeErrors, TestDescribeHelpShortWrite
+  Scenario: Return description failures
+    Given a broken manifest or a failing or short writer
+    When the caller requests help or a description
+    Then the error reaches the caller and incomplete help is not reported as handled

@@ -3,18 +3,18 @@ package confexport
 import (
 	"bytes"
 	"errors"
-	. "github.com/uchaloop/confmaker/v3"
 	"io"
 	"strings"
 	"testing"
 
+	"github.com/uchaloop/confmaker/v3"
 	"github.com/uchaloop/secret/v2"
 )
 
 type envExampleConfig struct {
 	Host      string        `env:"HOST,nonempty" envDoc:"API address\nUse the staging endpoint"`
 	Count     int           `env:"COUNT"`
-	Enabled   bool          `env:"ENABLED"`
+	IsEnabled bool          `env:"ENABLED"`
 	Token     secret.Secret `env:"TOKEN,required"`
 	Labels    []string      `env:"LABELS"`
 	Command   string        `env:"COMMAND"`
@@ -23,6 +23,8 @@ type envExampleConfig struct {
 		Size int `env:"SIZE" envDoc:"Pool size"`
 	} `env:"prefix=POOL_"`
 }
+
+type exampleErrorWriter struct{ err error }
 
 func (c *envExampleConfig) SetDefaults() {
 	c.Host = "https://api.example.test"
@@ -42,12 +44,14 @@ func TestWriteEnvExample(t *testing.T) {
 	loader := makeTestLoader()
 	config := loader.Register[envExampleConfig]("app")
 	var output bytes.Buffer
+
 	if err := loader.WriteEnvExample(&output); err != nil {
 		t.Fatal(err)
 	}
 
 	want := "# Configuration: \"app\"\n" +
-		"# API address\n# Use the staging endpoint\n# Required; must not be empty.\nAPP_HOST=https://api.example.test\n\n" +
+		"# API address\n# Use the staging endpoint\n# Required; must not be empty.\n" +
+		"APP_HOST=https://api.example.test\n\n" +
 		"# APP_COUNT=\n\n# APP_ENABLED=\n\n" +
 		"# Required.\n# Secret; supply your own value.\n# APP_TOKEN=\n\n" +
 		"# APP_LABELS=\n\n# APP_COMMAND=\n\n# APP_MULTILINE=\n\n" +
@@ -56,21 +60,23 @@ func TestWriteEnvExample(t *testing.T) {
 		t.Fatalf("got:\n%s\nwant:\n%s", &output, want)
 	}
 
-	if _, err := config.Value(); !errors.Is(err, ErrNotLoaded) {
+	if _, err := config.Value(); !errors.Is(err, confmaker.ErrNotLoaded) {
 		t.Fatalf("generation changed handle state: %v", err)
 	}
 
 	variables, err := singleManifestForTest[envExampleConfig]("app")
-	if err != nil || variables[0].Description != "API address\nUse the staging endpoint" || variables[7].Description != "Pool size" {
+	if err != nil || variables[0].Description != "API address\nUse the staging endpoint" ||
+		variables[7].Description != "Pool size" {
 		t.Fatalf("descriptions missing: %v, %v", variables, err)
 	}
 }
 
 func TestWriteEnvExampleEscapesCommentContent(t *testing.T) {
-	manifest := ManifestResult{Configs: []ConfigManifest{{Variables: []Variable{{
+	manifest := confmaker.ManifestResult{Configs: []confmaker.ConfigManifest{{Variables: []confmaker.Variable{{
 		Name: "BAD\nINJECTED", Description: "first\rINJECTED=value\x00",
 	}}}}}
 	var output bytes.Buffer
+
 	if err := WriteEnvExample(&output, manifest); err != nil {
 		t.Fatal(err)
 	}
@@ -86,15 +92,13 @@ func TestWriteEnvExampleEscapesCommentContent(t *testing.T) {
 	}
 }
 
-type exampleErrorWriter struct{ err error }
-
 func (w exampleErrorWriter) Write(p []byte) (int, error) { return 0, w.err }
 
 func TestWriteEnvExampleErrors(t *testing.T) {
 	loader := makeTestLoader()
 	loader.Register[envExampleConfig]("app")
-	writeErr := errors.New("writer failed")
-	if err := loader.WriteEnvExample(exampleErrorWriter{writeErr}); !errors.Is(err, writeErr) {
+	errWriter := errors.New("writer failed")
+	if err := loader.WriteEnvExample(exampleErrorWriter{err: errWriter}); !errors.Is(err, errWriter) {
 		t.Fatalf("writer error lost: %v", err)
 	}
 
@@ -104,33 +108,64 @@ func TestWriteEnvExampleErrors(t *testing.T) {
 
 	loader.Register[envExampleConfig]("app")
 	var output bytes.Buffer
+
 	if err := loader.WriteEnvExample(&output); err == nil || output.Len() != 0 {
 		t.Fatalf("invalid manifest wrote output: %v, %q", err, &output)
 	}
 }
 
 func TestEnvExampleAssignmentSyntax(t *testing.T) {
-	for _, value := range []string{"localhost", "https://api.example.test:8080/path", "-3.5", "30s", "true"} {
-		if !isEnvExampleDefaultSafe(value) {
-			t.Errorf("safe default rejected: %q", value)
-		}
+	tests := []struct {
+		input  string
+		isSafe bool
+	}{
+		{input: "localhost", isSafe: true},
+		{input: "https://api.example.test:8080/path", isSafe: true},
+		{input: "-3.5", isSafe: true},
+		{input: "30s", isSafe: true},
+		{input: "true", isSafe: true},
+		{input: ""},
+		{input: "two words"},
+		{input: "$TOKEN"},
+		{input: "${TOKEN}"},
+		{input: "`command`"},
+		{input: "#comment"},
+		{input: "a\nb"},
+		{input: "a\rb"},
+		{input: "a\x00b"},
+		{input: "'quoted'"},
+		{input: "\"quoted\""},
+		{input: "a\\b"},
+		{input: "a;b"},
+		{input: "a&b"},
 	}
 
-	for _, value := range []string{"", "two words", "$TOKEN", "${TOKEN}", "`command`", "#comment", "a\nb", "a\rb", "a\x00b", "'quoted'", "\"quoted\"", "a\\b", "a;b", "a&b"} {
-		if isEnvExampleDefaultSafe(value) {
-			t.Errorf("unsafe default accepted: %q", value)
+	for _, tt := range tests {
+		if isEnvExampleDefaultSafe(tt.input) != tt.isSafe {
+			t.Errorf("unexpected safety for %q", tt.input)
 		}
 	}
+}
 
-	for _, name := range []string{"APP_URL", "_VALUE", "value2"} {
-		if !isEnvExampleVariableName(name) {
-			t.Errorf("safe name rejected: %q", name)
-		}
+func TestEnvExampleVariableNames(t *testing.T) {
+	tests := []struct {
+		input  string
+		isSafe bool
+	}{
+		{input: "APP_URL", isSafe: true},
+		{input: "_VALUE", isSafe: true},
+		{input: "value2", isSafe: true},
+		{input: ""},
+		{input: "2VALUE"},
+		{input: "APP.HOST"},
+		{input: "A B"},
+		{input: "A\nB"},
+		{input: "A=B"},
 	}
 
-	for _, name := range []string{"", "2VALUE", "APP.HOST", "A B", "A\nB", "A=B"} {
-		if isEnvExampleVariableName(name) {
-			t.Errorf("unsafe name accepted: %q", name)
+	for _, tt := range tests {
+		if isEnvExampleVariableName(tt.input) != tt.isSafe {
+			t.Errorf("unexpected safety for %q", tt.input)
 		}
 	}
 }
@@ -141,6 +176,7 @@ func TestEnvExampleRequiredPlaceholder(t *testing.T) {
 		URL string `env:"URL,nonempty" envDoc:"Service endpoint"`
 	}]("api")
 	var output bytes.Buffer
+
 	if err := loader.WriteEnvExample(&output); err != nil {
 		t.Fatal(err)
 	}
@@ -151,29 +187,38 @@ func TestEnvExampleRequiredPlaceholder(t *testing.T) {
 	}
 }
 
-func TestEnvExampleConflictingSharedDefaults(t *testing.T) {
-	variable := func(value string) Variable {
-		return Variable{Name: "TOKEN", Default: DefaultInfo{State: DefaultRendered, Text: value}}
+func TestEnvExampleSharedDefaultConflict(t *testing.T) {
+	variable := func(value string) confmaker.Variable {
+		return confmaker.Variable{
+			Name:    "TOKEN",
+			Default: confmaker.DefaultInfo{State: confmaker.DefaultRendered, Text: value},
+		}
 	}
-	manifest := ManifestResult{Configs: []ConfigManifest{
-		{InstanceName: "primary", Variables: []Variable{variable("production")}},
-		{InstanceName: "replica", Variables: []Variable{variable("staging")}},
+	manifest := confmaker.ManifestResult{Configs: []confmaker.ConfigManifest{
+		{InstanceName: "primary", Variables: []confmaker.Variable{variable("production")}},
+		{InstanceName: "replica", Variables: []confmaker.Variable{variable("staging")}},
 	}}
 	var output bytes.Buffer
+
 	if err := WriteEnvExample(&output, manifest); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(output.String(), "# TOKEN=\n") != 2 || strings.Contains(output.String(), "production") || strings.Contains(output.String(), "staging") {
+	if strings.Count(output.String(), "# TOKEN=\n") != 2 || strings.Contains(output.String(), "production") ||
+		strings.Contains(output.String(), "staging") {
 		t.Fatal(output.String())
 	}
 }
 
 func TestSharedDefaultMustBeRenderableByEveryRegistration(t *testing.T) {
-	manifest := ManifestResult{Configs: []ConfigManifest{
-		{Variables: []Variable{{Name: "PORT", Default: DefaultInfo{State: DefaultZero}}}},
-		{Variables: []Variable{{Name: "PORT", Default: DefaultInfo{State: DefaultRendered, Text: "auto"}}}},
+	manifest := confmaker.ManifestResult{Configs: []confmaker.ConfigManifest{
+		{Variables: []confmaker.Variable{{Name: "PORT", Default: confmaker.DefaultInfo{State: confmaker.DefaultZero}}}},
+		{Variables: []confmaker.Variable{{
+			Name:    "PORT",
+			Default: confmaker.DefaultInfo{State: confmaker.DefaultRendered, Text: "auto"},
+		}}},
 	}}
 	var output bytes.Buffer
+
 	if err := WriteEnvExample(&output, manifest); err != nil {
 		t.Fatal(err)
 	}

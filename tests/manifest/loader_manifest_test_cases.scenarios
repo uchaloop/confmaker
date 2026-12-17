@@ -1,0 +1,31 @@
+Feature: Loader snapshots
+
+  # TestLoaderManifestMatchesSingleConfig, TestEmptyLoaderManifest, TestManifestSharedKeyRedaction
+  Scenario: Describe all registered configurations
+    Given an empty loader, one registration or shared secret keys
+    When the caller requests a manifest
+    Then empty results are valid, single registration metadata agrees with direct description and shared keys inherit redaction
+
+  # TestLoaderManifestDoesNotUseLoadOptionsOrValidate, TestLoaderManifestKeepsDefaultsSeparateFromLoadedValues, TestManifestSchemaRunsNoUserCode
+  Scenario: Separate schema, defaults and actual values
+    Given a loader with callbacks, overrides and validation
+    When the caller describes the schema and separately requests defaults
+    Then schema inspection runs no user code and defaults remain distinct from loaded values
+
+  # TestLoaderManifestRejectsDeclarationsAndConflictsBeforeDefaults, TestLoaderManifestNilOption, TestLoadAndManifestRegistrationErrorOrder
+  Scenario: Resolve declarations first
+    Given conflicting declarations or a nil manifest option
+    When the loader prepares a description
+    Then declaration errors precede defaults and registration errors follow the same order as loading
+
+  # TestLoaderManifestReportsAllRenderErrorsAndDoesNotPreventLoad, TestLoaderManifestAfterFailedLoad, TestManifestPanicDoesNotChangeLoad
+  Scenario: Isolate failures
+    Given defaults fail to render, panic or loading has failed
+    When the caller uses the other operation
+    Then render failures are aggregated without poisoning loading and failed loads still allow inspection
+
+  # TestLoaderManifestSnapshotsBeforeCallback
+  Scenario: Snapshot before callbacks
+    Given registration changes during a user callback
+    When the loader builds a manifest
+    Then the current description uses the registrations captured before calling user code
