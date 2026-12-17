@@ -6,6 +6,8 @@ Entries are grouped by version and change type, with the newest version first.
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-17
+
 ### Added
 
 - Added support for nested and recursive structs, single-level pointers and
@@ -558,7 +560,8 @@ its only dependencies.
   returns the masked type from the separate zero-dependency `github.com/uchaloop/secret`
   module, and the error names only the variable, never the value.
 
-[Unreleased]: https://github.com/uchaloop/confmaker/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/uchaloop/confmaker/compare/v3.1.0...HEAD
+[3.1.0]: https://github.com/uchaloop/confmaker/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/uchaloop/confmaker/compare/v2.2.1...v3.0.0
 [2.2.1]: https://github.com/uchaloop/confmaker/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/uchaloop/confmaker/compare/v2.1.1...v2.2.0
