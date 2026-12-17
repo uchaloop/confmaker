@@ -1,0 +1,31 @@
+Feature: Configuration metadata
+
+  # TestManifestListsVariablesInDeclarationOrder, TestManifestReportsFieldMetadata, TestManifestSeparatesRequireFromNotEmpty, TestManifestListsNestedAndEmbeddedFields
+  Scenario: Describe declared fields
+    Given nested and embedded fields with required and nonempty tags
+    When the caller requests a manifest
+    Then variables follow declaration order and metadata distinguishes presence from content requirements
+
+  # TestManifestHonoursWithPrefix, TestLoadAcceptsManifestKeys, TestLoadUsesManifestVariables, TestLoadSkipsIgnoredFields
+  Scenario: Use the same keys when loading
+    Given a prefixed configuration with ignored fields
+    When the caller loads the variables listed in the manifest
+    Then the loader accepts the published names and skips ignored fields
+
+  # TestManifestRendersEnvExample, TestManifestOmitsSecretValueFromDefault, TestManifestIgnoresEnvDefault
+  Scenario: Expose safe examples
+    Given documented fields, secret defaults and legacy envDefault tags
+    When the manifest describes examples and defaults
+    Then examples retain documentation, secret values stay hidden and envDefault is ignored
+
+  # TestBindRejectsNonStruct, TestBindReportsEveryProblemAtOnce
+  Scenario: Report invalid schemas
+    Given a non-struct or multiple declaration problems
+    When the caller binds a configuration
+    Then invalid input is rejected and independent problems are reported together
+
+  # TestManifestDefaultStates, TestManifestRenderedEmptyText
+  Scenario: Distinguish empty text from missing defaults
+    Given fields with different default states
+    When the caller includes defaults
+    Then a rendered empty string retains its rendered state

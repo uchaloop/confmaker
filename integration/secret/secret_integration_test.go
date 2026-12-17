@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -20,83 +21,107 @@ type secretConfig struct {
 	Pointer  *secret.Secret `env:"POINTER"`
 }
 
+type rejectedSecret struct{ secret.Secret }
+
+type secretDecodeError struct{ input string }
+
+type secretListConfig struct {
+	Password []*secret.Secret `env:"PASSWORD"`
+}
+
+type numericConfig struct {
+	Password int `env:"PASSWORD"`
+}
+
 func (c *secretConfig) SetDefaults() {
 	c.Password = secret.New("private-default")
 	c.Empty = secret.New("")
 }
 
-func TestSecretLoadingAndDescription(t *testing.T) {
-	for _, override := range []bool{false, true} {
-		env := map[string]string{"APP_POINTER": "private-pointer"}
-		if override {
-			env["APP_PASSWORD"] = "private-env"
-		}
+func TestSecretLoadAndDescription(t *testing.T) {
+	tests := []struct {
+		name               string
+		isPasswordProvided bool
+	}{
+		{name: "default"},
+		{name: "environment", isPasswordProvided: true},
+	}
 
-		loader := confmaker.MakeLoader(confmaker.WithEnv(env), confmaker.WithDiagnostics())
-		handle := loader.Register[secretConfig]("app")
-		manifest, err := loader.Manifest(confmaker.IncludeDefaults())
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, write := range []func(io.Writer, confmaker.ManifestResult) error{confexport.WriteEnvExample, confexport.WriteJSON, confexport.WriteMarkdown} {
-			var output bytes.Buffer
-			if err := write(&output, manifest); err != nil {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := map[string]string{"APP_POINTER": "private-pointer"}
+			if tt.isPasswordProvided {
+				env["APP_PASSWORD"] = "private-env"
+			}
+
+			loader := confmaker.MakeLoader(confmaker.WithEnv(env), confmaker.WithDiagnostics())
+			handle := loader.Register[secretConfig]("app")
+			manifest, err := loader.Manifest(confmaker.IncludeDefaults())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, write := range []func(io.Writer, confmaker.ManifestResult) error{
+				confexport.WriteEnvExample,
+				confexport.WriteJSON,
+				confexport.WriteMarkdown,
+			} {
+				var output bytes.Buffer
+
+				if err := write(&output, manifest); err != nil {
+					t.Fatal(err)
+				}
+
+				if strings.Contains(output.String(), "private-") {
+					t.Fatal("manifest disclosed a secret")
+				}
+			}
+
+			if err := loader.Load(); err != nil {
 				t.Fatal(err)
 			}
 
-			if strings.Contains(output.String(), "private-") {
-				t.Fatal("manifest disclosed a secret")
+			cfg, err := handle.Value()
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
 
-		if err := loader.Load(); err != nil {
-			t.Fatal(err)
-		}
+			expected, source := "private-default", confmaker.SourceDefault
+			if tt.isPasswordProvided {
+				expected, source = "private-env", confmaker.SourceEnv
+			}
 
-		cfg, err := handle.Value()
-		if err != nil {
-			t.Fatal(err)
-		}
+			if cfg.Password.Reveal() != expected || !cfg.Empty.IsZero() || cfg.Pointer.Reveal() != "private-pointer" {
+				t.Fatal("incorrect secret loading")
+			}
 
-		expected, source := "private-default", confmaker.SourceDefault
-		if override {
-			expected, source = "private-env", confmaker.SourceEnv
-		}
+			report := loader.Report()
+			variables := report.Configs[0].Variables
+			if variables[0].Source != source || variables[1].Source != confmaker.SourceZero ||
+				variables[2].Source != confmaker.SourceEnv {
+				t.Fatal("incorrect diagnostic sources")
+			}
 
-		if cfg.Password.Reveal() != expected || !cfg.Empty.IsZero() || cfg.Pointer.Reveal() != "private-pointer" {
-			t.Fatal("incorrect secret loading")
-		}
+			encoded, err := json.Marshal(report)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-		report := loader.Report()
-		variables := report.Configs[0].Variables
-		if variables[0].Source != source || variables[1].Source != confmaker.SourceZero || variables[2].Source != confmaker.SourceEnv {
-			t.Fatal("incorrect diagnostic sources")
-		}
+			if strings.Contains(string(encoded), "private-") {
+				t.Fatal("diagnostics disclosed a secret")
+			}
 
-		encoded, err := json.Marshal(report)
-		if err != nil {
-			t.Fatal(err)
-		}
+			cfg.Password.Clear()
+			again, err := handle.Value()
+			if err != nil {
+				t.Fatal(err)
+			}
 
-		if strings.Contains(string(encoded), "private-") {
-			t.Fatal("diagnostics disclosed a secret")
-		}
-
-		cfg.Password.Clear()
-		again, err := handle.Value()
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if again.Password.Reveal() != expected {
-			t.Fatal("clearing a returned value changed the loader's secret")
-		}
+			if again.Password.Reveal() != expected {
+				t.Fatal("clearing a returned value changed the loader's secret")
+			}
+		})
 	}
 }
-
-type rejectedSecret struct{ secret.Secret }
-
-type secretDecodeError struct{ input string }
 
 func (e *secretDecodeError) Error() string { return "decoder rejected " + e.input }
 
@@ -113,25 +138,29 @@ func TestEmbeddedSecretParseErrorIsSanitized(t *testing.T) {
 		t.Fatal("expected a secret parse error")
 	}
 
-	var cause *secretDecodeError
-	if strings.Contains(err.Error(), "private-input") || errors.As(err, &cause) {
+	_, isExposed := errors.AsType[*secretDecodeError](err)
+	if strings.Contains(err.Error(), "private-input") || isExposed {
 		t.Fatal("secret parser input or cause escaped")
 	}
-}
-
-type numericConfig struct {
-	Password int `env:"PASSWORD"`
 }
 
 func (c *numericConfig) SetDefaults() { c.Password = 12345 }
 
 func TestSharedKeyInheritsSecretType(t *testing.T) {
 	const input = "private-nonnumeric-input"
-	for _, order := range []string{"secret-first", "number-first"} {
-		t.Run(order, func(t *testing.T) {
+	tests := []struct {
+		name          string
+		isSecretFirst bool
+	}{
+		{name: "secret-first", isSecretFirst: true},
+		{name: "number-first"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			loader := confmaker.MakeLoader(confmaker.WithEnv(map[string]string{"PASSWORD": input}))
 			baseKeys := confmaker.WithPrefix("")
-			if order == "secret-first" {
+			if tt.isSecretFirst {
 				loader.Register[secretConfig]("secret", baseKeys)
 				loader.Register[numericConfig]("number", baseKeys)
 			} else {
@@ -150,7 +179,8 @@ func TestSharedKeyInheritsSecretType(t *testing.T) {
 						continue
 					}
 					found[config.InstanceName] = true
-					if !variable.Secret || variable.Default.State != confmaker.DefaultRedacted || variable.Default.Text != "" {
+					if !variable.Secret || variable.Default.State != confmaker.DefaultRedacted ||
+						len(variable.Default.Text) != 0 {
 						t.Errorf("PASSWORD default was not redacted for %q", config.InstanceName)
 					}
 				}
@@ -165,12 +195,76 @@ func TestSharedKeyInheritsSecretType(t *testing.T) {
 				t.Fatalf("got %d load problems, want one", len(problems))
 			}
 			problem := problems[0]
-			if problem.Kind != confmaker.ErrorParse || problem.InstanceName != "number" || problem.VariableName != "PASSWORD" || problem.FieldPath != "Password" {
+			if problem.Kind != confmaker.ErrorParse ||
+				problem.InstanceName != "number" ||
+				problem.VariableName != "PASSWORD" ||
+				problem.FieldPath != "Password" {
 				t.Fatal("expected a parse error on number.Password for PASSWORD")
 			}
-			var cause *strconv.NumError
-			if strings.Contains(err.Error(), input) || errors.As(err, &cause) || errors.Is(err, strconv.ErrSyntax) {
+			_, isExposed := errors.AsType[*strconv.NumError](err)
+			if strings.Contains(err.Error(), input) || isExposed || errors.Is(err, strconv.ErrSyntax) {
 				t.Fatal("numeric parser input or cause escaped through the shared key")
+			}
+		})
+	}
+}
+
+func TestSharedSecretPointerCollection(t *testing.T) {
+	t.Parallel()
+
+	const (
+		input   = `["synthetic-value",null]`
+		invalid = "synthetic-invalid"
+	)
+
+	cfg, err := confmaker.Load[secretListConfig]("", confmaker.WithEnv(map[string]string{"PASSWORD": input}))
+	if err != nil || len(cfg.Password) != 2 || cfg.Password[0] == nil || cfg.Password[1] != nil {
+		t.Fatal("expected a secret and a nil element")
+	}
+
+	for _, name := range []string{"secret-first", "number-first"} {
+		t.Run(name, func(t *testing.T) {
+			loader := confmaker.MakeLoader(
+				confmaker.WithDiagnostics(),
+				confmaker.WithEnv(map[string]string{"PASSWORD": invalid}),
+			)
+			if name == "secret-first" {
+				loader.Register[secretListConfig]("")
+				loader.Register[numericConfig]("")
+			} else {
+				loader.Register[numericConfig]("")
+				loader.Register[secretListConfig]("")
+			}
+
+			manifest, err := loader.Manifest(confmaker.IncludeDefaults())
+			if err != nil || len(manifest.Configs) != 2 {
+				t.Fatal("expected both registrations")
+			}
+			for _, config := range manifest.Configs {
+				if len(config.Variables) != 1 {
+					t.Fatal("expected one shared variable")
+				}
+				variable := config.Variables[0]
+				if !variable.Secret || variable.Default.State != confmaker.DefaultRedacted ||
+					len(variable.Default.Text) != 0 {
+					t.Fatal("shared default was not redacted")
+				}
+			}
+
+			err = loader.Load()
+			problems := confmaker.ConfigErrors(err)
+			if len(problems) != 2 {
+				t.Fatal("expected both readers to reject the input")
+			}
+			for _, problem := range problems {
+				if problem.Kind != confmaker.ErrorParse || problem.VariableName != "PASSWORD" {
+					t.Fatal("unexpected parse problem")
+				}
+			}
+			_, isExposed := errors.AsType[*strconv.NumError](err)
+			if isExposed || errors.Is(err, strconv.ErrSyntax) ||
+				strings.Contains(fmt.Sprint(err, loader.Report()), invalid) {
+				t.Fatal("shared input or cause was exposed")
 			}
 		})
 	}

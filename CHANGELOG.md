@@ -4,6 +4,41 @@ All notable changes to this module are documented in this file.
 
 Entries are grouped by version and change type, with the newest version first.
 
+## [Unreleased]
+
+### Added
+
+- Added support for nested and recursive structs, single-level pointers and
+  floating-point map keys in JSON collections.
+- Added base64 JSON strings for byte slices and fixed-size byte arrays.
+- Added `encoding.TextAppender` support for scalar and JSON defaults.
+
+### Changed
+
+- Preferred `AppendText` over `MarshalText` when a type implements both.
+  An `AppendText` error stops rendering without a retry.
+- Moved invalid input for newly supported collection types from
+  `ErrorDeclaration` to `ErrorParse`. These declarations now pass schema
+  checks, so the loader can run `SetDefaults` and decoders.
+- Preserved native JSON v2 errors and their JSON pointers for ordinary
+  fields. Use `ConfigErrors` and `ConfigError.Kind` to classify failures
+  independently of message text.
+
+### Fixed
+
+- Fixed a panic when calling `Value` on a nil `*Handle[T]`. It now returns
+  the zero value of `T` and an error.
+- Rejected non-reflexive floating-point map keys produced by custom JSON
+  methods during decoding and default rendering.
+- Corrected empty-input hints for byte collections and collections of
+  defined types with underlying type `uint8`.
+
+### Security
+
+- Extended sensitivity checks to nested collection members, including
+  private and JSON-ignored fields behind custom codecs. All registrations
+  reading the same ENV key redact defaults and discard parse causes.
+
 ## [3.0.0] - 2026-12-07
 
 ### Changed
@@ -523,6 +558,12 @@ its only dependencies.
   returns the masked type from the separate zero-dependency `github.com/uchaloop/secret`
   module, and the error names only the variable, never the value.
 
+[Unreleased]: https://github.com/uchaloop/confmaker/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/uchaloop/confmaker/compare/v2.2.1...v3.0.0
+[2.2.1]: https://github.com/uchaloop/confmaker/compare/v2.2.0...v2.2.1
+[2.2.0]: https://github.com/uchaloop/confmaker/compare/v2.1.1...v2.2.0
+[2.1.1]: https://github.com/uchaloop/confmaker/compare/v2.1.0...v2.1.1
+[2.1.0]: https://github.com/uchaloop/confmaker/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/uchaloop/confmaker/compare/v1.0.1...v2.0.0
 [1.0.1]: https://github.com/uchaloop/confmaker/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/uchaloop/confmaker/compare/v0.9.0...v1.0.0
@@ -536,12 +577,5 @@ its only dependencies.
 [0.4.0]: https://github.com/uchaloop/confmaker/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/uchaloop/confmaker/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/uchaloop/confmaker/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/uchaloop/confmaker/releases/tag/v0.2.0
+[0.2.0]: https://github.com/uchaloop/confmaker/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/uchaloop/confmaker/releases/tag/v0.1.0
-
-[2.1.0]: https://github.com/uchaloop/confmaker/compare/v2.0.0...v2.1.0
-
-[2.1.1]: https://github.com/uchaloop/confmaker/compare/v2.1.0...v2.1.1
-[2.2.0]: https://github.com/uchaloop/confmaker/compare/v2.1.1...v2.2.0
-[3.0.0]: https://github.com/uchaloop/confmaker/compare/v2.2.1...v3.0.0
-[2.2.1]: https://github.com/uchaloop/confmaker/compare/v2.2.0...v2.2.1

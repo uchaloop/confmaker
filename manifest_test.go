@@ -19,6 +19,27 @@ type manifestConfig struct {
 	Password secret.Secret `env:"PASSWORD,required"`
 }
 
+type Embedded struct {
+	Shared string `env:"SHARED"`
+}
+
+type unexportedEmbedded struct {
+	Ignored string `env:"IGNORED"`
+}
+
+type manifestV2Config struct {
+	Broken   brokenText `env:"BROKEN"`
+	Zero     int        `env:"ZERO"`
+	Password string     `env:"PASSWORD,secret"`
+	Good     string     `env:"GOOD"`
+}
+
+type emptyRendered int
+
+type emptyRenderedConfig struct {
+	Value emptyRendered `env:"VALUE"`
+}
+
 func (c *manifestConfig) SetDefaults() {
 	c.Pool.MaxConns = 2
 	c.Timeout = 30 * time.Second
@@ -173,14 +194,6 @@ func TestManifestOmitsSecretValueFromDefault(t *testing.T) {
 	}
 }
 
-type Embedded struct {
-	Shared string `env:"SHARED"`
-}
-
-type unexportedEmbedded struct {
-	Ignored string `env:"IGNORED"`
-}
-
 func TestManifestListsNestedAndEmbeddedFields(t *testing.T) {
 	type pool struct {
 		MaxConns int `env:"MAX_CONNS"`
@@ -253,11 +266,6 @@ func TestLoadUsesManifestVariables(t *testing.T) {
 func TestLoadSkipsIgnoredFields(t *testing.T) {
 	t.Parallel()
 
-	env := map[string]string{
-		"CONFXAPP_HOST":             "db:5432",
-		"CONFXAPP_HIDDEN_MAX_CONNS": "2",
-	}
-
 	type pool struct {
 		MaxConns int `env:"MAX_CONNS"`
 	}
@@ -267,7 +275,13 @@ func TestLoadSkipsIgnoredFields(t *testing.T) {
 		Hidden pool   `env:"-"`
 	}
 
-	parsed, err := Load[config]("confxapp", WithEnv(env))
+	parsed, err := Load[config](
+		"confxapp",
+		WithEnv(map[string]string{
+			"CONFXAPP_HOST":             "db:5432",
+			"CONFXAPP_HIDDEN_MAX_CONNS": "2",
+		}),
+	)
 	if err != nil {
 		t.Fatalf("fill: %v", err)
 	}
@@ -319,13 +333,6 @@ func keys(m map[string]Variable) []string {
 	return out
 }
 
-type manifestV2Config struct {
-	Broken   brokenText `env:"BROKEN"`
-	Zero     int        `env:"ZERO"`
-	Password string     `env:"PASSWORD,secret"`
-	Good     string     `env:"GOOD"`
-}
-
 func (c *manifestV2Config) SetDefaults() {
 	c.Broken = 1
 	c.Password = "do-not-disclose"
@@ -338,7 +345,10 @@ func TestManifestDefaultStates(t *testing.T) {
 		t.Fatalf("result: %+v %v", r, err)
 	}
 	v := r.Configs[0].Variables
-	if v[0].Default.State != DefaultUnrenderable || v[1].Default.State != DefaultZero || v[2].Default.State != DefaultRedacted || v[3].Default.Text != "hello" {
+	if v[0].Default.State != DefaultUnrenderable ||
+		v[1].Default.State != DefaultZero ||
+		v[2].Default.State != DefaultRedacted ||
+		v[3].Default.Text != "hello" {
 		t.Fatal(v)
 	}
 	if strings.Contains(fmt.Sprint(r), "do-not-disclose") {
@@ -346,21 +356,16 @@ func TestManifestDefaultStates(t *testing.T) {
 	}
 }
 
-type emptyRendered int
-
 func (*emptyRendered) UnmarshalText([]byte) error { return nil }
 
 func (emptyRendered) MarshalText() ([]byte, error) { return []byte{}, nil }
-
-type emptyRenderedConfig struct {
-	Value emptyRendered `env:"VALUE"`
-}
 
 func (c *emptyRenderedConfig) SetDefaults() { c.Value = 1 }
 
 func TestManifestRenderedEmptyText(t *testing.T) {
 	r, err := Manifest[emptyRenderedConfig]("app", IncludeDefaults())
-	if err != nil || r.Configs[0].Variables[0].Default.State != DefaultRendered || len(r.Configs[0].Variables[0].Default.Text) != 0 {
+	if err != nil || r.Configs[0].Variables[0].Default.State != DefaultRendered ||
+		len(r.Configs[0].Variables[0].Default.Text) != 0 {
 		t.Fatalf("%+v %v", r, err)
 	}
 }
@@ -374,10 +379,12 @@ func singleManifestForTest[T any](name string, opts ...ConfigOption) ([]Variable
 	if err != nil {
 		return nil, err
 	}
+
 	return r.Configs[0].Variables, nil
 }
 
 func loaderManifestForTest(l *Loader) ([]ConfigManifest, error) {
 	r, err := l.Manifest(IncludeDefaults())
+
 	return r.Configs, err
 }

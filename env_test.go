@@ -13,6 +13,16 @@ type envConfig struct {
 	Port int    `env:"PORT"`
 }
 
+type snapshotConfig struct {
+	Host string `env:"HOST"`
+}
+
+type declaredKeysConfig struct {
+	Host string        `env:"HOST"`
+	Port int           `env:"PORT"`
+	Pass secret.Secret `env:"PASSWORD,required"`
+}
+
 func TestWithEnvIsTheWholeEnvironment(t *testing.T) {
 	t.Setenv("CONFXENV_PORT", "9999")
 
@@ -59,10 +69,6 @@ func TestWithEnvGivenTwiceIsReported(t *testing.T) {
 	}
 }
 
-type snapshotConfig struct {
-	Host string `env:"HOST"`
-}
-
 func (*snapshotConfig) SetDefaults() {
 	_ = os.Setenv("CONFXSNAPSHOT_HOST", "set during load")
 }
@@ -95,36 +101,32 @@ func TestProcessEnvironmentPreservesEqualsInValues(t *testing.T) {
 	}
 }
 
-type declaredKeysConfig struct {
-	Host string        `env:"HOST"`
-	Port int           `env:"PORT"`
-	Pass secret.Secret `env:"PASSWORD,required"`
-}
-
 func (c *declaredKeysConfig) SetDefaults() {
 	c.Port = 5432
 }
 
 func loadDeclaredKeys(env map[string]string) error {
 	_, err := Load[declaredKeysConfig]("confxservice", WithEnv(env))
+
 	return err
 }
 
 func TestCheckAcceptsDeclaredVariables(t *testing.T) {
 	t.Parallel()
 
-	env := map[string]string{
+	if err := loadDeclaredKeys(map[string]string{
 		"CONFXSERVICE_HOST":     "db:5432",
 		"CONFXSERVICE_PASSWORD": "s3cr3t",
-	}
-
-	if err := loadDeclaredKeys(env); err != nil {
+	}); err != nil {
 		t.Fatalf("declared variables rejected: %v", err)
 	}
 }
 
 func TestIgnoreUndeclaredKeys(t *testing.T) {
-	if err := loadDeclaredKeys(map[string]string{"CONFXSERVICE_PASSWORD": "ok", "CONFXSERVICE_PROT": "bad"}); err != nil {
+	if err := loadDeclaredKeys(map[string]string{
+		"CONFXSERVICE_PASSWORD": "ok",
+		"CONFXSERVICE_PROT":     "bad",
+	}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -137,7 +139,12 @@ func TestSharedFieldRegistrations(t *testing.T) {
 	type logCfg struct {
 		User string `env:"USER"`
 	}
-	l := MakeLoader(WithEnv(map[string]string{"USER": "u", "PRIMARY_HOST": "a", "CUSTOM_HOST": "b", "HOST": "fallback"}))
+	l := MakeLoader(WithEnv(map[string]string{
+		"USER":         "u",
+		"PRIMARY_HOST": "a",
+		"CUSTOM_HOST":  "b",
+		"HOST":         "fallback",
+	}))
 	a := l.Register[cfg]("primary", WithSharedFields())
 	b := l.Register[cfg]("replica", WithPrefix("CUSTOM_"), WithSharedFields())
 	c := l.Register[logCfg]("primary", WithPrefix(""))

@@ -6,44 +6,6 @@ import (
 	"strings"
 )
 
-func describeParseError(field fieldSpec, err error) error {
-	if field.IsSecret {
-		return makeConfigError(
-			ErrorParse,
-			field.Name,
-			field.field,
-			fmt.Errorf("variable %q holds a value that is not valid for %s", field.Name, field.Type),
-		)
-	}
-
-	return makeConfigError(
-		ErrorParse,
-		field.Name,
-		field.field,
-		fmt.Errorf("variable %q: %w", field.Name, err),
-	)
-}
-
-type configError struct {
-	name string
-	err  error
-}
-
-func wrapConfigError(name string, err error) error {
-	return configError{name: name, err: attachConfigInstance(name, err)}
-}
-
-func (e configError) Error() string {
-	lines := strings.Split(e.err.Error(), "\n")
-	for i, line := range lines {
-		lines[i] = fmt.Sprintf("config %q: %s", e.name, line)
-	}
-
-	return strings.Join(lines, "\n")
-}
-
-func (e configError) Unwrap() error { return e.err }
-
 // ErrorKind identifies the stage or condition that produced a ConfigError.
 // The zero value does not identify a category.
 type ErrorKind string
@@ -66,11 +28,16 @@ const (
 	ErrorDefaultRender ErrorKind = "default_render"
 )
 
+type configError struct {
+	name string
+	err  error
+}
+
 // ConfigError describes one configuration problem. Context fields are empty
 // when unavailable; conflicts involving multiple instances have no single owner.
 // No field holds an ENV value. Error messages and causes for ordinary fields
 // and user validation may contain values; secret parse causes are discarded.
-// Use errors.As to find the first problem or ConfigErrors to collect all of them.
+// Use errors.AsType[*ConfigError] for the first problem or ConfigErrors for all problems.
 type ConfigError struct {
 	GoType       string
 	Kind         ErrorKind
@@ -79,6 +46,52 @@ type ConfigError struct {
 	FieldPath    string
 	err          error
 }
+
+type scalarParseError struct {
+	message string
+	cause   error
+}
+
+func makeConfigError(kind ErrorKind, variableName, fieldPath string, err error) *ConfigError {
+	return &ConfigError{
+		Kind:         kind,
+		VariableName: variableName,
+		FieldPath:    fieldPath,
+		err:          err,
+	}
+}
+
+func makeScalarParseErrorf(cause error, format string, args ...any) *scalarParseError {
+	return &scalarParseError{message: fmt.Sprintf(format, args...), cause: cause}
+}
+
+func describeParseError(field fieldSpec, err error) error {
+	if field.IsSecret {
+		return makeConfigError(
+			ErrorParse,
+			field.Name,
+			field.field,
+			fmt.Errorf("variable %q holds a value that is not valid for %s", field.Name, field.Type),
+		)
+	}
+
+	return makeConfigError(ErrorParse, field.Name, field.field, fmt.Errorf("variable %q: %w", field.Name, err))
+}
+
+func wrapConfigError(name string, err error) error {
+	return configError{name: name, err: attachConfigInstance(name, err)}
+}
+
+func (e configError) Error() string {
+	lines := strings.Split(e.err.Error(), "\n")
+	for i, line := range lines {
+		lines[i] = fmt.Sprintf("config %q: %s", e.name, line)
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+func (e configError) Unwrap() error { return e.err }
 
 // Error returns the problem's message. The surrounding load error adds the
 // instance label when applicable.
@@ -94,14 +107,9 @@ func (e *ConfigError) Error() string {
 // unsafe cause is replaced with a value-free message.
 func (e *ConfigError) Unwrap() error { return e.err }
 
-func makeConfigError(kind ErrorKind, variableName, fieldPath string, err error) *ConfigError {
-	return &ConfigError{
-		Kind:         kind,
-		VariableName: variableName,
-		FieldPath:    fieldPath,
-		err:          err,
-	}
-}
+func (e *scalarParseError) Error() string { return e.message }
+
+func (e *scalarParseError) Unwrap() error { return e.cause }
 
 // ConfigErrors returns all structured configuration problems in err, including
 // wrapped and joined errors. It returns nil if none are present. Validation
@@ -109,8 +117,11 @@ func makeConfigError(kind ErrorKind, variableName, fieldPath string, err error) 
 // Results preserve error order and repeated occurrences. Treat the returned
 // pointers as read-only; they refer to the original errors.
 func ConfigErrors(err error) []*ConfigError {
-	var result []*ConfigError
-	var visit func(error)
+	var (
+		result []*ConfigError
+		visit  func(error)
+	)
+
 	visit = func(err error) {
 		if err == nil {
 			return
@@ -159,33 +170,24 @@ func attachConfigInstance(name string, err error) error {
 	}
 }
 
-type scalarParseError struct {
-	message string
-	cause   error
-}
-
-func makeScalarParseErrorf(cause error, format string, args ...any) *scalarParseError {
-	return &scalarParseError{message: fmt.Sprintf(format, args...), cause: cause}
-}
-
-func (e *scalarParseError) Error() string { return e.message }
-
-func (e *scalarParseError) Unwrap() error { return e.cause }
-
 func attributeType(goType string, err error) error {
 	switch e := err.(type) {
 	case configError:
 		e.err = attributeType(goType, e.err)
+
 		return e
 	case *ConfigError:
 		cloned := *e
 		cloned.GoType = goType
+
 		return &cloned
 	case interface{ Unwrap() []error }:
 		var children []error
+
 		for _, child := range e.Unwrap() {
 			children = append(children, attributeType(goType, child))
 		}
+
 		return errors.Join(children...)
 	default:
 		return err

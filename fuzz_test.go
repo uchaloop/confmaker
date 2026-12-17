@@ -31,6 +31,12 @@ func fieldFuzzCodecs(tb testing.TB) []fieldFuzzCodec {
 		{Name: "Durations", Type: reflect.TypeFor[[]time.Duration]()},
 		{Name: "Map", Type: reflect.TypeFor[map[string]int]()},
 		{Name: "IntKeys", Type: reflect.TypeFor[map[int]string]()},
+		{Name: "Bytes", Type: reflect.TypeFor[[]byte]()},
+		{Name: "Recursive", Type: reflect.TypeFor[[]jsonEndpoint]()},
+		{Name: "FloatKeys", Type: reflect.TypeFor[map[jsonFloatKey]int]()},
+		{Name: "StreamKeys", Type: reflect.TypeFor[map[streamFloatKey]int]()},
+		{Name: "DynamicKeys", Type: reflect.TypeFor[map[dynamicTextKey]int]()},
+		{Name: "TextValues", Type: reflect.TypeFor[[]jsonAppend]()},
 		{Name: "Custom", Type: reflect.TypeFor[money]()},
 	}
 
@@ -48,11 +54,15 @@ func fieldFuzzCodecs(tb testing.TB) []fieldFuzzCodec {
 }
 
 func FuzzPlainField(f *testing.F) {
-	for _, seed := range []string{
+	seeds := []string{
 		"", " ", "0", "-1", "255", "1e3", "NaN", "-Inf", "0x10", "true", "1",
 		"30s", "-1h2m3.5s", "a,b", "a,,b", ",", "a;;b;;;c", "k:1,j:2", "k:1:2",
 		`["a","b"]`, `{"k":1}`, "k: 1", "12.50", "\x00", "é,ü",
-	} {
+		`"AQI="`, `null`, `[]`, `{}`, `{"bytes":1}`, `{"NaN":1}`, `{"1.5":2}`, `{"1":1,"1.0":2}`,
+		`[{"host":"db","delay":"1s","next":{"host":"replica","next":null}}]`,
+		`[{"host":"a","host":"b"}]`, `[{"unknown":1}]`, `[null]`,
+	}
+	for _, seed := range seeds {
 		f.Add(seed)
 	}
 
@@ -75,14 +85,14 @@ func FuzzPlainField(f *testing.F) {
 				t.Fatalf("%s: %q rendered as %q, which does not load: %v", codec.name, raw, rendered, err)
 			}
 
-			if !sameValue(first, second) {
+			if !isSameValue(first, second) {
 				t.Fatalf("%s: %q -> %q changed the value: %#v != %#v", codec.name, raw, rendered, first, second)
 			}
 		}
 	})
 }
 
-func sameValue(a, b reflect.Value) bool {
+func isSameValue(a, b reflect.Value) bool {
 	if a.Kind() == reflect.Float32 || a.Kind() == reflect.Float64 {
 		x, y := a.Float(), b.Float()
 

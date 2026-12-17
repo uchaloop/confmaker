@@ -12,17 +12,26 @@ var errMarshalDefault = errors.New("default cannot be marshaled")
 
 type brokenText int
 
-func (*brokenText) UnmarshalText([]byte) error { return nil }
-
-func (*brokenText) MarshalText() ([]byte, error) { return nil, errMarshalDefault }
-
 type brokenTextConfig struct {
 	Value brokenText `env:"VALUE"`
 }
 
-func (c *brokenTextConfig) SetDefaults() { c.Value = 1 }
-
 type displayInt int
+
+type encodeOnlyInt int
+
+type duplicateTextKey int
+
+type nestedNilDefaultConfig struct {
+	Items  []**string          `env:"ITEMS"`
+	Values map[string]**string `env:"VALUES"`
+}
+
+func (*brokenText) UnmarshalText([]byte) error { return nil }
+
+func (*brokenText) MarshalText() ([]byte, error) { return nil, errMarshalDefault }
+
+func (c *brokenTextConfig) SetDefaults() { c.Value = 1 }
 
 func (displayInt) String() string { return "display only" }
 
@@ -49,7 +58,7 @@ func TestPointerMarshalerInMapRoundTrips(t *testing.T) {
 	}
 }
 
-func TestRenderingUsesScalarSyntaxNotStringer(t *testing.T) {
+func TestScalarRenderUsesParserSyntax(t *testing.T) {
 	original := displayInt(42)
 	raw, err := renderValue(reflect.ValueOf(original))
 	if err != nil || raw != "42" {
@@ -61,8 +70,6 @@ func TestRenderingUsesScalarSyntaxNotStringer(t *testing.T) {
 		t.Fatalf("round trip: %v, %v", parsed, err)
 	}
 }
-
-type encodeOnlyInt int
 
 func (encodeOnlyInt) MarshalText() ([]byte, error) { return []byte("not an integer"), nil }
 
@@ -81,8 +88,6 @@ func TestManifestRequiresEncoderForCustomDecoder(t *testing.T) {
 		t.Fatalf("zero default should not render: %+v %v", r, err)
 	}
 }
-
-type duplicateTextKey int
 
 func (*duplicateTextKey) UnmarshalText([]byte) error { return nil }
 
@@ -115,6 +120,7 @@ func TestDefaultsRenderForCollections(t *testing.T) {
 	}
 
 	var cfg config
+
 	cfg.Brokers = []string{"a:9092", "b:9092"}
 	cfg.Tiers = map[string]int{"pro": 9, "basic": 1}
 	timeout := 30 * time.Second
@@ -154,13 +160,9 @@ func TestDefaultsRenderForCollections(t *testing.T) {
 	}
 }
 
-type nestedNilDefaultConfig struct {
-	Items  []**string          `env:"ITEMS"`
-	Values map[string]**string `env:"VALUES"`
-}
-
 func (c *nestedNilDefaultConfig) SetDefaults() {
 	var inner *string
+
 	c.Items = []**string{&inner, &inner}
 	c.Values = map[string]**string{"key": &inner}
 }

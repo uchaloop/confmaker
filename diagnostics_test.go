@@ -9,18 +9,37 @@ import (
 	"testing"
 )
 
+var diagnosticValidationEntered, diagnosticValidationRelease chan struct{}
+
+var diagnosticDefaultsCalls int
+
 type diagnosticConfig struct {
 	Default  int    `env:"DEFAULT"`
-	Zero     bool   `env:"ZERO"`
+	IsZero   bool   `env:"ZERO"`
 	Input    int    `env:"INPUT"`
 	Required string `env:"REQUIRED,required"`
 	Empty    string `env:"EMPTY,nonempty"`
 }
 
+type diagnosticValidation struct {
+	Token string `env:"TOKEN,secret"`
+}
+
+type diagnosticWaitConfig struct{}
+
+type diagnosticPanics struct{}
+
+type diagnosticDefaultsConfig struct{}
+
+type panicField string
+
 func (c *diagnosticConfig) SetDefaults() { c.Default = 7 }
 
 func TestDiagnosticSourcesAndErrors(t *testing.T) {
-	loader := MakeLoader(WithDiagnostics(), WithEnv(map[string]string{"APP_INPUT": "private-invalid-value", "APP_EMPTY": ""}))
+	loader := MakeLoader(
+		WithDiagnostics(),
+		WithEnv(map[string]string{"APP_INPUT": "private-invalid-value", "APP_EMPTY": ""}),
+	)
 	loader.Register[diagnosticConfig]("app")
 
 	err := loader.Load()
@@ -38,7 +57,13 @@ func TestDiagnosticSourcesAndErrors(t *testing.T) {
 		t.Fatal(config)
 	}
 
-	sources := map[string]ValueSource{"APP_DEFAULT": SourceDefault, "APP_ZERO": SourceZero, "APP_INPUT": SourceEnv, "APP_REQUIRED": SourceMissing, "APP_EMPTY": SourceEnv}
+	sources := map[string]ValueSource{
+		"APP_DEFAULT":  SourceDefault,
+		"APP_ZERO":     SourceZero,
+		"APP_INPUT":    SourceEnv,
+		"APP_REQUIRED": SourceMissing,
+		"APP_EMPTY":    SourceEnv,
+	}
 	for _, field := range config.Variables {
 		if field.Source != sources[field.Name] {
 			t.Fatal(field)
@@ -69,22 +94,30 @@ func TestDiagnosticSourcesAndErrors(t *testing.T) {
 	}
 }
 
-type diagnosticValidation struct {
-	Token string `env:"TOKEN,secret"`
-}
-
 func (diagnosticValidation) Validate() error { return errors.New("private-validation-value") }
 
 func TestDiagnosticValidation(t *testing.T) {
 	var captured LoadReport
-	_, err := Load[diagnosticValidation]("app", WithDiagnosticHandler(func(r LoadReport) { captured = r }), WithEnv(map[string]string{"APP_TOKEN": "private-env-value"}))
+
+	_, err := Load[diagnosticValidation](
+		"app",
+		WithDiagnosticHandler(func(r LoadReport) { captured = r }),
+		WithEnv(map[string]string{"APP_TOKEN": "private-env-value"}),
+	)
 
 	report := captured
-	if err == nil || report.Configs[0].Status != ConfigFailed || report.Configs[0].Variables[0].Status != VariableSucceeded || report.Problems[0].Kind != ErrorValidation {
+	if err == nil ||
+		report.Configs[0].Status != ConfigFailed ||
+		report.Configs[0].Variables[0].Status != VariableSucceeded ||
+		report.Problems[0].Kind != ErrorValidation {
 		t.Fatal(report, err)
 	}
 
-	if p := report.Problems[0]; p.GoType != report.Configs[0].GoType || p.GoType == "" || p.InstanceName != "app" || p.VariableName != "" || p.FieldPath != "" {
+	if p := report.Problems[0]; p.GoType != report.Configs[0].GoType ||
+		len(p.GoType) == 0 ||
+		p.InstanceName != "app" ||
+		len(p.VariableName) != 0 ||
+		len(p.FieldPath) != 0 {
 		t.Fatal(p)
 	}
 
@@ -94,8 +127,11 @@ func TestDiagnosticValidation(t *testing.T) {
 }
 
 func TestDiagnosticHandlerReadsCompletedLoad(t *testing.T) {
-	var loader *Loader
-	var handle *Handle[struct{}]
+	var (
+		loader *Loader
+		handle *Handle[struct{}]
+	)
+
 	callbackCalls := 0
 	loader = MakeLoader(WithDiagnostics(), WithEnv(nil), WithDiagnosticHandler(func(report LoadReport) {
 		callbackCalls++
@@ -155,18 +191,19 @@ func TestDiagnosticConflictAndInvalidRegistration(t *testing.T) {
 }
 
 func TestDiagnosticOptions(t *testing.T) {
-	for _, opts := range [][]LoaderOption{{WithDiagnosticHandler(nil)}, {WithDiagnosticHandler(func(LoadReport) {}), WithDiagnosticHandler(func(LoadReport) {})}} {
-		if p := ConfigErrors(MakeLoader(opts...).Load()); len(p) == 0 || p[0].Kind != ErrorDeclaration {
+	tests := [][]LoaderOption{
+		{WithDiagnosticHandler(nil)},
+		{WithDiagnosticHandler(func(LoadReport) {}), WithDiagnosticHandler(func(LoadReport) {})},
+	}
+
+	for _, tt := range tests {
+		if p := ConfigErrors(MakeLoader(tt...).Load()); len(p) == 0 || p[0].Kind != ErrorDeclaration {
 			t.Fatal(p)
 		}
 	}
 }
 
-var diagnosticValidationEntered, diagnosticValidationRelease chan struct{}
-
-type diagnosticBlockingConfig struct{}
-
-func (diagnosticBlockingConfig) Validate() error {
+func (diagnosticWaitConfig) Validate() error {
 	close(diagnosticValidationEntered)
 	<-diagnosticValidationRelease
 
@@ -175,13 +212,14 @@ func (diagnosticBlockingConfig) Validate() error {
 
 func TestDiagnosticConcurrentReaders(t *testing.T) {
 	loader := MakeLoader(WithDiagnostics(), WithEnv(nil))
-	loader.Register[diagnosticBlockingConfig]("app")
+	loader.Register[diagnosticWaitConfig]("app")
 	entered, release := make(chan struct{}), make(chan struct{})
 	diagnosticValidationEntered, diagnosticValidationRelease = entered, release
 	done := make(chan error, 1)
 	go func() { done <- loader.Load() }()
 	<-entered
 	var readers sync.WaitGroup
+
 	for range 8 {
 		readers.Go(func() {
 			for range 100 {
@@ -203,12 +241,14 @@ func TestDiagnosticConcurrentReaders(t *testing.T) {
 	}
 }
 
-type diagnosticPanics struct{}
-
 func (diagnosticPanics) Validate() error { panic("original panic") }
 
 func TestDiagnosticPanic(t *testing.T) {
-	loader := MakeLoader(WithDiagnostics(), WithEnv(nil), WithDiagnosticHandler(func(LoadReport) { t.Error("handler called after panic") }))
+	loader := MakeLoader(
+		WithDiagnostics(),
+		WithEnv(nil),
+		WithDiagnosticHandler(func(LoadReport) { t.Error("handler called after panic") }),
+	)
 	loader.Register[diagnosticPanics]("app")
 	func() {
 		defer func() {
@@ -218,13 +258,17 @@ func TestDiagnosticPanic(t *testing.T) {
 		}()
 		_ = loader.Load()
 	}()
-	if loader.Report().State != LoadPanicked || loader.Load() != ErrLoadPanicked {
+	if loader.Report().State != LoadPanicked || !errors.Is(loader.Load(), ErrLoadPanicked) {
 		t.Fatal(loader.Report())
 	}
 }
 
 func TestDiagnosticHandlerPanicKeepsResult(t *testing.T) {
-	loader := MakeLoader(WithDiagnostics(), WithEnv(nil), WithDiagnosticHandler(func(LoadReport) { panic("handler panic") }))
+	loader := MakeLoader(
+		WithDiagnostics(),
+		WithEnv(nil),
+		WithDiagnosticHandler(func(LoadReport) { panic("handler panic") }),
+	)
 	func() {
 		defer func() {
 			if recover() != "handler panic" {
@@ -237,10 +281,6 @@ func TestDiagnosticHandlerPanicKeepsResult(t *testing.T) {
 		t.Fatal(loader.Report())
 	}
 }
-
-var diagnosticDefaultsCalls int
-
-type diagnosticDefaultsConfig struct{}
 
 func (*diagnosticDefaultsConfig) SetDefaults() { diagnosticDefaultsCalls++ }
 
@@ -282,6 +322,7 @@ func TestDiagnosticsPreserveLoadResult(t *testing.T) {
 	}
 
 	var captured LoadReport
+
 	actual, err := Load[diagnosticConfig]("app", env, WithDiagnosticHandler(func(r LoadReport) { captured = r }))
 	if err != nil || actual != expected || captured.State != LoadSucceeded {
 		t.Fatal(actual, err, captured)
@@ -347,7 +388,11 @@ func TestLoaderReportStates(t *testing.T) {
 }
 
 func TestLoaderPanicReport(t *testing.T) {
-	l := MakeLoader(WithEnv(nil), WithDiagnostics(), WithDiagnosticHandler(func(LoadReport) { t.Error("callback on panic") }))
+	l := MakeLoader(
+		WithEnv(nil),
+		WithDiagnostics(),
+		WithDiagnosticHandler(func(LoadReport) { t.Error("callback on panic") }),
+	)
 	l.Register[diagnosticPanics]("app")
 	func() {
 		defer func() {
@@ -366,6 +411,7 @@ func TestLoaderPanicReport(t *testing.T) {
 func TestDiagnosticCallbackPublication(t *testing.T) {
 	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	var l *Loader
+
 	l = MakeLoader(WithEnv(nil), WithDiagnosticHandler(func(r LoadReport) {
 		if r.State != LoadSucceeded || l.Report().State != LoadSucceeded || l.Load() != nil {
 			t.Error("result not published")
@@ -383,8 +429,6 @@ func TestDiagnosticCallbackPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-type panicField string
 
 func (*panicField) UnmarshalText([]byte) error { panic("decode") }
 
@@ -406,7 +450,10 @@ func TestPanicMarksActiveField(t *testing.T) {
 	}()
 	r := l.Report()
 	v := r.Configs[0].Variables
-	if r.Configs[0].Status != ConfigInterrupted || v[0].Status != VariableSucceeded || v[1].Status != VariableInterrupted || v[2].Status != VariableNotProcessed {
+	if r.Configs[0].Status != ConfigInterrupted ||
+		v[0].Status != VariableSucceeded ||
+		v[1].Status != VariableInterrupted ||
+		v[2].Status != VariableNotProcessed {
 		t.Fatal(r)
 	}
 }
@@ -442,7 +489,7 @@ func TestPanicReportDoesNotOverwriteExecutionStatus(t *testing.T) {
 	}
 }
 
-func TestReportReflectsPublishedLoadingState(t *testing.T) {
+func TestReportReflectsPublishedLoadState(t *testing.T) {
 	l := MakeLoader(WithDiagnostics())
 	l.mu.Lock()
 	l.state = loadActive
@@ -468,7 +515,13 @@ func TestAnonymousDiagnosticsMatchManifest(t *testing.T) {
 	r := l.Report()
 	wantType := m.Configs[0].GoType
 	if !strings.Contains(wantType, "Limit int") || !strings.Contains(wantType, "LIMIT,required") ||
-		r.Configs[0].GoType != wantType || r.Problems[0] != (LoadProblem{Kind: ErrorRequired, GoType: wantType, InstanceName: "worker", VariableName: "WORKER_LIMIT", FieldPath: "Limit"}) {
+		r.Configs[0].GoType != wantType || r.Problems[0] != (LoadProblem{
+		Kind:         ErrorRequired,
+		GoType:       wantType,
+		InstanceName: "worker",
+		VariableName: "WORKER_LIMIT",
+		FieldPath:    "Limit",
+	}) {
 		t.Fatal(m, r)
 	}
 }

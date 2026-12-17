@@ -1,0 +1,37 @@
+Feature: Loader reports
+
+  # TestDiagnosticSourcesAndErrors, TestDiagnosticValidation, TestDiagnosticConflictAndInvalidRegistration, TestAnonymousDiagnosticsMatchManifest
+  Scenario: Locate problems without values
+    Given anonymous or named registrations with invalid declarations, conflicts or validation errors
+    When diagnostics capture loading
+    Then reports identify sources and failures with names consistent with the manifest
+
+  # TestDiagnosticHandlerReadsCompletedLoad, TestDiagnosticConcurrentReaders, TestDiagnosticHandlerCannotMutatePublishedSlices, TestDiagnosticCallbackPublication
+  Scenario: Publish snapshots before notifying observers
+    Given a handler and concurrent readers
+    When the loader publishes a completed report
+    Then the handler can read it and modifying returned slices cannot change published state
+
+  # TestDiagnosticOptions, TestDiagnosticsDoNotRepeatProcessing, TestDiagnosticsPreserveLoadResult
+  Scenario: Observe without repeating execution
+    Given diagnostics options and user processing callbacks
+    When the loader produces a report
+    Then option errors are reported and observation leaves the result and callback counts unchanged
+
+  # TestDiagnosticPanic, TestDiagnosticPanicPreservesCompletedProblems, TestLoaderPanicReport, TestPanicMarksActiveField, TestPanicReportPreservesEarlierFieldProblems, TestPanicReportDoesNotOverwriteExecutionStatus
+  Scenario: Record interrupted processing
+    Given a panic after some fields or registrations have completed
+    When the report captures the interruption
+    Then the active work is marked and earlier problems and execution statuses survive
+
+  # TestDiagnosticHandlerPanicKeepsResult
+  Scenario: Preserve the published result
+    Given a diagnostic handler that panics
+    When the handler runs after publication
+    Then the published load result remains available
+
+  # TestLoaderReportStates, TestReportReflectsPublishedLoadState
+  Scenario: Follow loader state
+    Given diagnostics disabled or enabled before a load
+    When a reader requests reports before, during and after processing
+    Then report state tracks the published stage of the loader

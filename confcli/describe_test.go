@@ -7,20 +7,37 @@ import (
 	"io"
 	"testing"
 
-	. "github.com/uchaloop/confmaker/v3"
+	"github.com/uchaloop/confmaker/v3"
 	"github.com/uchaloop/confmaker/v3/confexport"
 )
 
+type exampleErrorWriter struct{ err error }
+
+type describeConfig struct {
+	Host string `env:"HOST"`
+}
+
+type shortHelpWriter struct{}
+
 func TestDescribeFlag(t *testing.T) {
-	for _, format := range []string{"env", "markdown", "json"} {
-		t.Run(format, func(t *testing.T) {
+	tests := []struct {
+		format string
+		write  func(io.Writer, confmaker.ManifestResult) error
+	}{
+		{format: "env", write: confexport.WriteEnvExample},
+		{format: "markdown", write: confexport.WriteMarkdown},
+		{format: "json", write: confexport.WriteJSON},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.format, func(t *testing.T) {
 			flags := flag.NewFlagSet("test", flag.ContinueOnError)
 			describe := MakeDescribeFlag(flags)
 			if describe.Requested() {
 				t.Fatal("requested before parsing")
 			}
 
-			if err := flags.Parse([]string{"-describe=" + format}); err != nil {
+			if err := flags.Parse([]string{"-describe=" + tt.format}); err != nil {
 				t.Fatal(err)
 			}
 
@@ -28,7 +45,7 @@ func TestDescribeFlag(t *testing.T) {
 				t.Fatal("request lost")
 			}
 
-			loader := MakeLoader()
+			loader := confmaker.MakeLoader()
 			handle := loader.Register[struct {
 				Host string `env:"HOST"`
 			}]("app")
@@ -37,30 +54,22 @@ func TestDescribeFlag(t *testing.T) {
 				t.Fatal(err)
 			}
 			var got, want bytes.Buffer
+
 			if err := describe.Write(&got, manifest); err != nil {
 				t.Fatal(err)
 			}
 
-			err = nil
-			switch format {
-			case "env":
-				err = confexport.WriteEnvExample(&want, manifest)
-			case "markdown":
-				err = confexport.WriteMarkdown(&want, manifest)
-			case "json":
-				err = confexport.WriteJSON(&want, manifest)
-			}
-
+			err = tt.write(&want, manifest)
 			if err != nil || got.String() != want.String() {
 				t.Fatalf("export differs: %v", err)
 			}
 
-			if _, err := handle.Value(); !errors.Is(err, ErrNotLoaded) {
+			if _, err := handle.Value(); !errors.Is(err, confmaker.ErrNotLoaded) {
 				t.Fatalf("loaded config: %v", err)
 			}
 
-			cause := errors.New("writer failure")
-			if err := describe.Write(exampleErrorWriter{cause}, manifest); !errors.Is(err, cause) {
+			errWriter := errors.New("writer failure")
+			if err := describe.Write(exampleErrorWriter{err: errWriter}, manifest); !errors.Is(err, errWriter) {
 				t.Fatalf("writer error: %v", err)
 			}
 		})
@@ -68,13 +77,15 @@ func TestDescribeFlag(t *testing.T) {
 }
 
 func TestDescribeFlagInvalidOrAbsent(t *testing.T) {
-	for _, args := range [][]string{nil, {"-describe=xml"}, {"-describe="}, {"-describe"}} {
+	tests := [][]string{nil, {"-describe=xml"}, {"-describe="}, {"-describe"}}
+
+	for _, tt := range tests {
 		flags := flag.NewFlagSet("test", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
 		describe := MakeDescribeFlag(flags)
-		err := flags.Parse(args)
-		if (err != nil) != (len(args) != 0) {
-			t.Fatalf("parse %v: %v", args, err)
+		err := flags.Parse(tt)
+		if (err != nil) != (len(tt) != 0) {
+			t.Fatalf("parse %v: %v", tt, err)
 		}
 
 		if describe.Requested() {
@@ -82,7 +93,8 @@ func TestDescribeFlagInvalidOrAbsent(t *testing.T) {
 		}
 
 		var output bytes.Buffer
-		if err := describe.Write(&output, ManifestResult{}); err == nil || output.Len() != 0 {
+
+		if err := describe.Write(&output, confmaker.ManifestResult{}); err == nil || output.Len() != 0 {
 			t.Fatalf("missing format: %v", err)
 		}
 	}
@@ -97,33 +109,29 @@ func TestDescribeFlagInvalidOrAbsent(t *testing.T) {
 	}
 }
 
-type exampleErrorWriter struct{ err error }
-
 func (w exampleErrorWriter) Write([]byte) (int, error) { return 0, w.err }
 
 func TestDescribe(t *testing.T) {
-	for _, format := range []string{"env", "markdown", "json"} {
-		t.Run(format, func(t *testing.T) {
-			loader := MakeLoader()
+	tests := []string{"env", "markdown", "json"}
+
+	for _, tt := range tests {
+		t.Run(tt, func(t *testing.T) {
+			loader := confmaker.MakeLoader()
 			handle := loader.Register[describeConfig]("app")
 
 			var output bytes.Buffer
-			isHandled, err := Describe(
-				loader,
-				[]string{"-describe=" + format},
-				&output,
-				IncludeDefaults(),
-			)
+
+			isHandled, err := Describe(loader, []string{"-describe=" + tt}, &output, confmaker.IncludeDefaults())
 			if err != nil || !isHandled || !bytes.Contains(output.Bytes(), []byte("localhost")) {
 				t.Fatalf("description: handled=%v, err=%v, output=%s", isHandled, err, &output)
 			}
 
-			if _, err := handle.Value(); !errors.Is(err, ErrNotLoaded) {
+			if _, err := handle.Value(); !errors.Is(err, confmaker.ErrNotLoaded) {
 				t.Fatalf("loaded configuration: %v", err)
 			}
 
 			output.Reset()
-			if _, err := Describe(loader, []string{"-describe=" + format}, &output); err != nil {
+			if _, err := Describe(loader, []string{"-describe=" + tt}, &output); err != nil {
 				t.Fatal(err)
 			}
 
@@ -135,46 +143,44 @@ func TestDescribe(t *testing.T) {
 }
 
 func TestDescribeArguments(t *testing.T) {
-	for _, args := range [][]string{nil, {"-help"}, {"-describe=xml"}, {"-unknown"}, {"extra"}, {"-describe=json", "extra"}} {
+	tests := [][]string{nil, {"-help"}, {"-describe=xml"}, {"-unknown"}, {"extra"}, {"-describe=json", "extra"}}
+
+	for _, tt := range tests {
 		var output bytes.Buffer
-		isHandled, err := Describe(nil, args, &output)
-		isErrorExpected := len(args) > 0 && args[0] != "-help"
+
+		isHandled, err := Describe(nil, tt, &output)
+		isErrorExpected := len(tt) > 0 && tt[0] != "-help"
 		if (err != nil) != isErrorExpected {
-			t.Fatalf("args %v: %v", args, err)
+			t.Fatalf("args %v: %v", tt, err)
 		}
 
-		if !isErrorExpected && isHandled != (len(args) > 0) {
-			t.Fatalf("args %v: handled=%v", args, isHandled)
+		if !isErrorExpected && isHandled != (len(tt) > 0) {
+			t.Fatalf("args %v: handled=%v", tt, isHandled)
 		}
 	}
 }
 
 func TestDescribeErrors(t *testing.T) {
-	cause := errors.New("output unavailable")
-	if _, err := Describe(MakeLoader(), []string{"-describe=json"}, exampleErrorWriter{cause}); !errors.Is(err, cause) {
+	errOutput := errors.New("output unavailable")
+	writer := exampleErrorWriter{err: errOutput}
+	if _, err := Describe(confmaker.MakeLoader(), []string{"-describe=json"}, writer); !errors.Is(err, errOutput) {
 		t.Fatalf("writer error: %v", err)
 	}
 
-	if _, err := Describe(nil, []string{"-help"}, exampleErrorWriter{cause}); !errors.Is(err, cause) {
+	if _, err := Describe(nil, []string{"-help"}, writer); !errors.Is(err, errOutput) {
 		t.Fatalf("help writer error: %v", err)
 	}
 
-	loader := MakeLoader()
+	loader := confmaker.MakeLoader()
 	loader.Register[int]("invalid")
 	if _, err := Describe(loader, []string{"-describe=json"}, io.Discard); err == nil {
 		t.Fatal("manifest error lost")
 	}
 }
 
-type describeConfig struct {
-	Host string `env:"HOST"`
-}
-
 func (c *describeConfig) SetDefaults() {
 	c.Host = "localhost"
 }
-
-type shortHelpWriter struct{}
 
 func (shortHelpWriter) Write(data []byte) (int, error) {
 	return len(data) / 2, nil

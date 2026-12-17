@@ -21,9 +21,15 @@ import (
 	"fmt"
 	"io"
 
-	c "github.com/uchaloop/confmaker/v3"
+	"github.com/uchaloop/confmaker/v3"
 	"github.com/uchaloop/confmaker/v3/confexport"
 )
+
+// ManifestSource describes configuration without loading it. Both a confmaker
+// Loader and application compositions can implement this interface.
+type ManifestSource interface {
+	Manifest(...confmaker.ManifestOption) (confmaker.ManifestResult, error)
+}
 
 // DescribeFlag selects an optional manifest export. Create it with
 // MakeDescribeFlag, parse its FlagSet, then check Requested before Write.
@@ -43,6 +49,7 @@ func MakeDescribeFlag(flags *flag.FlagSet) *DescribeFlag {
 		switch format {
 		case "env", "markdown", "json":
 			describe.format = format
+
 			return nil
 		default:
 			return fmt.Errorf("unknown description format %q; use env, markdown or json", format)
@@ -61,7 +68,7 @@ func (d *DescribeFlag) Requested() bool {
 // Write exports the selected format from a prepared manifest. It never loads
 // configurations or evaluates defaults. Calling it without selecting a format
 // returns an error. Writer errors are passed through unchanged.
-func (d *DescribeFlag) Write(writer io.Writer, manifest c.ManifestResult) error {
+func (d *DescribeFlag) Write(writer io.Writer, manifest confmaker.ManifestResult) error {
 	switch d.format {
 	case "env":
 		return confexport.WriteEnvExample(writer, manifest)
@@ -74,26 +81,20 @@ func (d *DescribeFlag) Write(writer io.Writer, manifest c.ManifestResult) error 
 	}
 }
 
-// ManifestSource describes configuration without loading it. Both a confmaker
-// Loader and application compositions can implement this interface.
-type ManifestSource interface {
-	Manifest(...c.ManifestOption) (c.ManifestResult, error)
-}
-
 // Describe handles -describe=env|markdown|json or -help with a private FlagSet.
 // It returns false, nil when no action was requested and startup may continue.
 // A successful description or help request returns true, nil. On any error,
 // the caller must stop startup and choose how to report it.
 //
 // With a Loader source, defaults are evaluated only when explicitly requested
-// with c.IncludeDefaults. Other ManifestSource implementations control their own
+// with confmaker.IncludeDefaults. Other ManifestSource implementations control their own
 // default evaluation policy; opts are forwarded to the source unchanged.
 // Unknown flags and positional arguments are rejected. Applications with their
 // own flags should use MakeDescribeFlag instead. Help and descriptions go to
 // writer; parse errors are returned without printing. Describe never exits the
 // process or changes flag.CommandLine. source is only used for descriptions;
 // it and writer must be non-nil when used.
-func Describe(source ManifestSource, args []string, writer io.Writer, opts ...c.ManifestOption) (bool, error) {
+func Describe(source ManifestSource, args []string, writer io.Writer, opts ...confmaker.ManifestOption) (bool, error) {
 	flags := flag.NewFlagSet("configuration", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 
@@ -104,6 +105,7 @@ func Describe(source ManifestSource, args []string, writer io.Writer, opts ...c.
 		}
 
 		var help bytes.Buffer
+
 		flags.SetOutput(&help)
 		flags.PrintDefaults()
 

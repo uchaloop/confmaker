@@ -2,20 +2,38 @@ package confmaker
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 )
+
+var manifestDefaultsHook func()
 
 type manifestOnlyConfig struct {
 	Host string `env:"HOST,nonempty"`
 }
 
-func (*manifestOnlyConfig) Validate() error { panic("Manifest called Validate") }
-
 type manifestPanicDefaults struct {
 	Host string `env:"HOST"`
 }
+
+type manifestSnapshotConfig struct {
+	Host string `env:"HOST"`
+}
+
+type snapshotReader struct {
+	Token int `env:"TOKEN,shared"`
+	Key   int `env:"KEY,shared"`
+}
+
+type snapshotSecrets struct {
+	Token string `env:"TOKEN,shared,secret"`
+	Key   string `env:"KEY,shared,secret"`
+}
+
+func (*manifestOnlyConfig) Validate() error { panic("Manifest called Validate") }
 
 func (*manifestPanicDefaults) SetDefaults() { panic("invalid manifest evaluated defaults") }
 
@@ -40,8 +58,18 @@ func TestLoaderManifestMatchesSingleConfig(t *testing.T) {
 	}
 
 	want := []ConfigManifest{
-		{InstanceName: "primary", ShortGoType: reflect.TypeFor[manifestConfig]().String(), GoType: reflect.TypeFor[manifestConfig]().PkgPath() + ".manifestConfig", Variables: primary},
-		{InstanceName: "replica", ShortGoType: reflect.TypeFor[manifestConfig]().String(), GoType: reflect.TypeFor[manifestConfig]().PkgPath() + ".manifestConfig", Variables: replica},
+		{
+			InstanceName: "primary",
+			ShortGoType:  reflect.TypeFor[manifestConfig]().String(),
+			GoType:       reflect.TypeFor[manifestConfig]().PkgPath() + ".manifestConfig",
+			Variables:    primary,
+		},
+		{
+			InstanceName: "replica",
+			ShortGoType:  reflect.TypeFor[manifestConfig]().String(),
+			GoType:       reflect.TypeFor[manifestConfig]().PkgPath() + ".manifestConfig",
+			Variables:    replica,
+		},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %#v, want %#v", got, want)
@@ -106,16 +134,19 @@ func TestLoaderManifestKeepsDefaultsSeparateFromLoadedValues(t *testing.T) {
 
 func TestLoaderManifestRejectsDeclarationsAndConflictsBeforeDefaults(t *testing.T) {
 	t.Parallel()
-	cases := map[string]func(*Loader){
-		"declaration": func(l *Loader) { l.Register[invalidDefaults]("invalid") },
-		"name":        func(l *Loader) { l.Register[manifestPanicDefaults]("guard", WithPrefix("OTHER_")) },
+	tests := []struct {
+		name     string
+		register func(*Loader)
+	}{
+		{name: "declaration", register: func(l *Loader) { l.Register[invalidDefaults]("invalid") }},
+		{name: "name", register: func(l *Loader) { l.Register[manifestPanicDefaults]("guard", WithPrefix("OTHER_")) }},
 	}
 
-	for name, register := range cases {
-		t.Run(name, func(t *testing.T) {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			loader := MakeLoader()
 			loader.Register[manifestPanicDefaults]("guard")
-			register(loader)
+			tt.register(loader)
 			got, err := loaderManifestForTest(loader)
 			if err == nil || got != nil {
 				t.Fatalf("got %v, %v", got, err)
@@ -130,7 +161,8 @@ func TestLoaderManifestReportsAllRenderErrorsAndDoesNotPreventLoad(t *testing.T)
 	l.Register[brokenTextConfig]("z")
 	l.Register[brokenTextConfig]("a")
 	r, err := l.Manifest(IncludeDefaults())
-	if err != nil || len(r.Configs) != 3 || len(r.Problems) != 2 || r.Problems[0].InstanceName != "a" || r.Problems[1].InstanceName != "z" {
+	if err != nil || len(r.Configs) != 3 || len(r.Problems) != 2 || r.Problems[0].InstanceName != "a" ||
+		r.Problems[1].InstanceName != "z" {
 		t.Fatalf("%+v %v", r, err)
 	}
 	if err := l.Load(); err != nil {
@@ -160,30 +192,29 @@ func TestLoaderManifestAfterFailedLoad(t *testing.T) {
 func TestEmptyLoaderManifest(t *testing.T) {
 	t.Parallel()
 	var loader Loader
+
 	got, err := loaderManifestForTest(&loader)
 	if err != nil || got == nil || len(got) != 0 {
 		t.Fatalf("got %v, %v", got, err)
 	}
 }
 
-var manifestDefaultsHook func()
-
-type manifestSnapshotConfig struct {
-	Host string `env:"HOST"`
-}
-
 func (*manifestSnapshotConfig) SetDefaults() { manifestDefaultsHook() }
 
-func TestLoaderManifestSnapshotsBeforeCallingUserCode(t *testing.T) {
+func TestLoaderManifestSnapshotsBeforeCallback(t *testing.T) {
 	withinDeadline(t, func() {
 		loader := MakeLoader(WithEnv(nil))
 		handle := loader.Register[manifestSnapshotConfig]("first")
 		entered, resume := make(chan struct{}), make(chan struct{})
 		var once sync.Once
+
 		manifestDefaultsHook = func() { once.Do(func() { close(entered); <-resume }) }
 		defer func() { manifestDefaultsHook = nil }()
-		var got []ConfigManifest
-		var manifestErr error
+		var (
+			got         []ConfigManifest
+			manifestErr error
+		)
+
 		done := make(chan struct{})
 		go func() { defer close(done); got, manifestErr = loaderManifestForTest(loader) }()
 		<-entered
@@ -199,6 +230,7 @@ func TestLoaderManifestSnapshotsBeforeCallingUserCode(t *testing.T) {
 		}
 
 		var group sync.WaitGroup
+
 		for range 8 {
 			group.Go(func() {
 				entries, err := loaderManifestForTest(loader)
@@ -224,8 +256,8 @@ func TestLoaderManifestNilOption(t *testing.T) {
 	loader.Register[manifestPanicDefaults]("app")
 
 	result, err := loader.Manifest(IncludeDefaults(), nil)
-	var problem *ConfigError
-	if !errors.As(err, &problem) || problem.Kind != ErrorDeclaration {
+	problem, ok := errors.AsType[*ConfigError](err)
+	if !ok || problem.Kind != ErrorDeclaration {
 		t.Fatalf("expected declaration error, got %v", err)
 	}
 
@@ -271,28 +303,40 @@ func TestManifestSharedKeyRedaction(t *testing.T) {
 	type plainConfig struct {
 		Token string `env:"TOKEN,shared"`
 	}
-	for _, secretFirst := range []bool{true, false} {
-		loader := MakeLoader()
-		if secretFirst {
-			loader.Register[secretConfig]("first", WithSharedFields())
-		}
-		loader.Register[plainConfig]("", WithSharedFields())
-		loader.Register[plainConfig]("probe")
-		if !secretFirst {
-			loader.Register[secretConfig]("first", WithSharedFields())
-		}
-		r, err := loader.Manifest(IncludeDefaults())
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, cfg := range r.Configs {
-			v := cfg.Variables[0]
-			secret := v.Name == "TOKEN"
-			if v.Secret != secret || (v.Default.State == DefaultRedacted) != secret || v.FieldPath != "Token" || v.Format != "text" {
-				t.Fatal(cfg)
-			}
-		}
+	tests := []struct {
+		name          string
+		isSecretFirst bool
+	}{
+		{name: "secret first", isSecretFirst: true},
+		{name: "secret last"},
 	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			loader := MakeLoader()
+			if tt.isSecretFirst {
+				loader.Register[secretConfig]("first", WithSharedFields())
+			}
+			loader.Register[plainConfig]("", WithSharedFields())
+			loader.Register[plainConfig]("probe")
+			if !tt.isSecretFirst {
+				loader.Register[secretConfig]("first", WithSharedFields())
+			}
+			r, err := loader.Manifest(IncludeDefaults())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, cfg := range r.Configs {
+				v := cfg.Variables[0]
+				isSecret := v.Name == "TOKEN"
+				if v.Secret != isSecret || (v.Default.State == DefaultRedacted) != isSecret || v.FieldPath != "Token" ||
+					v.Format != "text" {
+					t.Fatal(cfg)
+				}
+			}
+		})
+	}
+
 	isolated, err := Manifest[plainConfig]("")
 	if err != nil || isolated.Configs[0].Variables[0].Secret {
 		t.Fatal(isolated, err)
@@ -318,15 +362,22 @@ func TestLoadAndManifestRegistrationErrorOrder(t *testing.T) {
 	brokenType := reflect.TypeFor[broken]().PkgPath() + ".broken"
 	duplicateType := reflect.TypeFor[manifestOnlyConfig]().PkgPath() + ".manifestOnlyConfig"
 	want := []problem{
-		{ErrorDeclaration, brokenType, "first", "FIRST_PORT", "Port"},
-		{ErrorDeclaration, brokenType, "second", "SECOND_PORT", "Port"},
-		{ErrorConflict, duplicateType, "duplicate", "", ""},
+		{kind: ErrorDeclaration, goType: brokenType, instance: "first", key: "FIRST_PORT", field: "Port"},
+		{kind: ErrorDeclaration, goType: brokenType, instance: "second", key: "SECOND_PORT", field: "Port"},
+		{kind: ErrorConflict, goType: duplicateType, instance: "duplicate"},
 	}
 	check := func(t *testing.T, err error, expected []problem) {
 		t.Helper()
 		var got []problem
+
 		for _, p := range ConfigErrors(err) {
-			got = append(got, problem{p.Kind, p.GoType, p.InstanceName, p.VariableName, p.FieldPath})
+			got = append(got, problem{
+				kind:     p.Kind,
+				goType:   p.GoType,
+				instance: p.InstanceName,
+				key:      p.VariableName,
+				field:    p.FieldPath,
+			})
 		}
 		if !reflect.DeepEqual(got, expected) {
 			t.Fatalf("problems = %+v, want %+v", got, expected)
@@ -339,4 +390,92 @@ func TestLoadAndManifestRegistrationErrorOrder(t *testing.T) {
 	t.Run("Load", func(t *testing.T) {
 		check(t, loader.Load(), append([]problem{{kind: ErrorDeclaration}}, want...))
 	})
+}
+
+func (c *snapshotReader) SetDefaults() {
+	c.Token = 1
+	c.Key = 2
+}
+
+func TestSnapshotRegistrationIsolation(t *testing.T) {
+	loader := MakeLoader(WithEnv(nil))
+	loader.Register[snapshotReader]("public", WithSharedFields())
+	loader.Register[snapshotReader]("other")
+	early, err := loader.Manifest(IncludeDefaults())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	loader.Register[snapshotSecrets]("private", WithSharedFields())
+	original := loader.registrations
+	snapshot := snapshotRegistrations(original)
+	if snapshot[0] == original[0] || snapshot[1] != original[1] || snapshot[2] != original[2] {
+		t.Fatal("only the public reader should be copied")
+	}
+
+	for i := range 2 {
+		if !snapshot[0].fields[i].IsSecret || !snapshot[2].fields[i].IsSecret || original[0].fields[i].IsSecret {
+			t.Fatal("sensitivity must propagate only inside the snapshot")
+		}
+		if early.Configs[1].Variables[i].Default.State != DefaultRendered {
+			t.Fatal("the earlier manifest changed")
+		}
+	}
+
+	sortRegistrations(snapshot)
+	if original[0].instanceName != "public" || snapshot[0].instanceName != "other" {
+		t.Fatal("sorting must be local to the snapshot")
+	}
+}
+
+func TestConcurrentRegistrationSnapshots(t *testing.T) {
+	const input = "invalid-test-token"
+
+	loader := MakeLoader(WithEnv(map[string]string{"TOKEN": input}))
+	loader.Register[snapshotReader]("public", WithSharedFields())
+	loader.Register[snapshotSecrets]("private", WithSharedFields())
+
+	var wg sync.WaitGroup
+
+	for i := range 8 {
+		wg.Go(func() {
+			handle := loader.Register[snapshotReader](fmt.Sprintf("other%d", i))
+			if !handle.BelongsTo(loader) {
+				if _, err := handle.Value(); !errors.Is(err, ErrRegisteredAfterLoad) {
+					t.Errorf("unexpected late registration error: %v", err)
+				}
+			}
+		})
+		wg.Go(func() {
+			if err := loader.Load(); err == nil || strings.Contains(err.Error(), input) {
+				t.Error("expected a redacted parse error")
+			}
+		})
+		wg.Go(func() {
+			doc, err := loader.Manifest(IncludeDefaults())
+			if err != nil {
+				t.Error(err)
+
+				return
+			}
+
+			count := 0
+			for _, cfg := range doc.Configs {
+				for i, v := range cfg.Variables {
+					if v.Name != "TOKEN" && v.Name != "KEY" {
+						continue
+					}
+					count++
+					if !v.Secret || v.Default.State != DefaultRedacted || len(v.Default.Text) != 0 {
+						t.Error("shared default was not redacted")
+					}
+					cfg.Variables[i].Secret = false
+				}
+			}
+			if count != 4 {
+				t.Errorf("expected four shared fields, got %d", count)
+			}
+		})
+	}
+	wg.Wait()
 }

@@ -10,6 +10,10 @@ import (
 	"time"
 )
 
+var errValidationCause = errors.New("invalid pool size")
+
+type structuredValidationConfig struct{}
+
 func TestStructuredLoadErrors(t *testing.T) {
 	_, err := Load[struct {
 		Required string `env:"REQUIRED,required"`
@@ -42,15 +46,11 @@ func TestStructuredLoadErrors(t *testing.T) {
 		t.Fatalf("nested context: %#v", problems[2])
 	}
 
-	var first *ConfigError
-	if !errors.As(err, &first) || first != problems[0] {
-		t.Fatal("errors.As does not find first problem")
+	first, ok := errors.AsType[*ConfigError](err)
+	if !ok || first != problems[0] {
+		t.Fatal("errors.AsType does not find first problem")
 	}
 }
-
-var errValidationCause = errors.New("invalid pool size")
-
-type structuredValidationConfig struct{}
 
 func (structuredValidationConfig) Validate() error { return fmt.Errorf("pool: %w", errValidationCause) }
 
@@ -131,16 +131,16 @@ func TestConfigErrorsTraversal(t *testing.T) {
 }
 
 func TestStructuredParseCauseAndSecret(t *testing.T) {
-	cause := errors.New("private value")
+	errPrivateValue := errors.New("private value")
 	field := fieldSpec{Name: "APP_TOKEN", Type: "token", field: "Token"}
-	err := wrapConfigError("app", describeParseError(field, cause))
-	if !errors.Is(err, cause) {
+	err := wrapConfigError("app", describeParseError(field, errPrivateValue))
+	if !errors.Is(err, errPrivateValue) {
 		t.Fatal("ordinary parse cause lost")
 	}
 
 	field.IsSecret = true
-	err = wrapConfigError("app", describeParseError(field, cause))
-	if errors.Is(err, cause) {
+	err = wrapConfigError("app", describeParseError(field, errPrivateValue))
+	if errors.Is(err, errPrivateValue) {
 		t.Fatal("secret parse cause exposed")
 	}
 
@@ -150,7 +150,7 @@ func TestStructuredParseCauseAndSecret(t *testing.T) {
 	}
 
 	for current := err; current != nil; current = errors.Unwrap(current) {
-		if current.Error() == cause.Error() {
+		if current.Error() == errPrivateValue.Error() {
 			t.Fatal("secret in error chain")
 		}
 	}
@@ -158,7 +158,11 @@ func TestStructuredParseCauseAndSecret(t *testing.T) {
 
 func TestStructuredDefaultRender(t *testing.T) {
 	r, err := Manifest[brokenTextConfig]("app", IncludeDefaults())
-	if err != nil || len(r.Problems) != 1 || r.Problems[0].Kind != ErrorDefaultRender || r.Problems[0].FieldPath != "Value" || r.Problems[0].InstanceName != "app" {
+	if err != nil ||
+		len(r.Problems) != 1 ||
+		r.Problems[0].Kind != ErrorDefaultRender ||
+		r.Problems[0].FieldPath != "Value" ||
+		r.Problems[0].InstanceName != "app" {
 		t.Fatalf("%+v %v", r, err)
 	}
 }
@@ -188,35 +192,88 @@ func TestStructuredLoadOptions(t *testing.T) {
 }
 
 func TestScalarParseErrorsPreserveCause(t *testing.T) {
-	for _, test := range []struct {
+	tests := []struct {
 		name    string
 		target  reflect.Type
 		raw     string
 		cause   error
 		message string
 	}{
-		{"bool", reflect.TypeFor[bool](), "bad", strconv.ErrSyntax, `"bad" is not a boolean`},
-		{"int syntax", reflect.TypeFor[int8](), "bad", strconv.ErrSyntax, `"bad" is not int8`},
-		{"int range", reflect.TypeFor[int8](), "128", strconv.ErrRange, `"128" is not int8`},
-		{"uint syntax", reflect.TypeFor[uint8](), "-1", strconv.ErrSyntax, `"-1" is not uint8`},
-		{"uint range", reflect.TypeFor[uint8](), "256", strconv.ErrRange, `"256" is not uint8`},
-		{"float syntax", reflect.TypeFor[float32](), "bad", strconv.ErrSyntax, `"bad" is not float32`},
-		{"float range", reflect.TypeFor[float32](), "1e100", strconv.ErrRange, `"1e100" is not float32`},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			parse, err := scalarParser(test.target)
+		{
+			name:    "bool",
+			target:  reflect.TypeFor[bool](),
+			raw:     "bad",
+			cause:   strconv.ErrSyntax,
+			message: `"bad" is not a boolean`,
+		},
+		{
+			name:    "int syntax",
+			target:  reflect.TypeFor[int8](),
+			raw:     "bad",
+			cause:   strconv.ErrSyntax,
+			message: `"bad" is not int8`,
+		},
+		{
+			name:    "int range",
+			target:  reflect.TypeFor[int8](),
+			raw:     "128",
+			cause:   strconv.ErrRange,
+			message: `"128" is not int8`,
+		},
+		{
+			name:    "uint syntax",
+			target:  reflect.TypeFor[uint8](),
+			raw:     "-1",
+			cause:   strconv.ErrSyntax,
+			message: `"-1" is not uint8`,
+		},
+		{
+			name:    "uint range",
+			target:  reflect.TypeFor[uint8](),
+			raw:     "256",
+			cause:   strconv.ErrRange,
+			message: `"256" is not uint8`,
+		},
+		{
+			name:    "float syntax",
+			target:  reflect.TypeFor[float32](),
+			raw:     "bad",
+			cause:   strconv.ErrSyntax,
+			message: `"bad" is not float32`,
+		},
+		{
+			name:    "float range",
+			target:  reflect.TypeFor[float32](),
+			raw:     "1e100",
+			cause:   strconv.ErrRange,
+			message: `"1e100" is not float32`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			parse, err := scalarParser(tt.target)
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			err = parse(reflect.New(test.target).Elem(), test.raw)
-			var numberError *strconv.NumError
-			if err == nil || err.Error() != test.message || !errors.Is(err, test.cause) || !errors.As(err, &numberError) || numberError.Num != test.raw {
+			err = parse(reflect.New(tt.target).Elem(), tt.raw)
+			numberError, ok := errors.AsType[*strconv.NumError](err)
+			if err == nil ||
+				err.Error() != tt.message ||
+				!errors.Is(err, tt.cause) ||
+				!ok ||
+				numberError.Num != tt.raw {
 				t.Fatalf("message or cause lost: %v", err)
 			}
 
-			secretError := describeParseError(fieldSpec{Name: "APP_SECRET", Type: test.target.String(), IsSecret: true}, err)
-			if errors.As(secretError, &numberError) || errors.Is(secretError, test.cause) || strings.Contains(secretError.Error(), test.raw) {
+			secretError := describeParseError(
+				fieldSpec{Name: "APP_SECRET", Type: tt.target.String(), IsSecret: true},
+				err,
+			)
+			_, isExposed := errors.AsType[*strconv.NumError](secretError)
+			if isExposed || errors.Is(secretError, tt.cause) ||
+				strings.Contains(secretError.Error(), tt.raw) {
 				t.Fatalf("secret cause exposed: %v", secretError)
 			}
 		})

@@ -23,7 +23,9 @@
 //
 // # Errors and diagnostics
 //
-// [ConfigErrors] extracts structural problems from a load error.
+// [ConfigErrors] extracts structural problems from a load error. Use
+// [ConfigError.Kind] to classify failures. Message text may change.
+// Ordinary parse errors preserve their causes for errors.Is and errors.As.
 // [WithDiagnostics] enables independent [Loader.Report] snapshots, including
 // field outcomes. Reports omit values, messages and causes. The secret flag
 // and [SensitiveValue] mark the final key sensitive across the loader. Secret

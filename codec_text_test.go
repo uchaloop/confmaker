@@ -10,14 +10,21 @@ import (
 
 type appendTextList []string
 
-func (v *appendTextList) UnmarshalText(raw []byte) error {
-	*v = append(*v, string(raw))
-	return nil
-}
-
 type replaceTextConfig struct {
 	Value   appendTextList  `env:"VALUE"`
 	Pointer *appendTextList `env:"POINTER"`
+}
+
+type money struct{ cents int64 }
+
+type moneyConfig struct {
+	Price money `env:"PRICE"`
+}
+
+func (v *appendTextList) UnmarshalText(raw []byte) error {
+	*v = append(*v, string(raw))
+
+	return nil
 }
 
 func (c *replaceTextConfig) SetDefaults() {
@@ -27,25 +34,26 @@ func (c *replaceTextConfig) SetDefaults() {
 }
 
 func TestTextFieldsReplaceDefaults(t *testing.T) {
-	for _, raw := range []string{"env", ""} {
-		t.Run(raw, func(t *testing.T) {
-			cfg, err := Load[replaceTextConfig]("app", WithEnv(map[string]string{"APP_VALUE": raw, "APP_POINTER": raw}))
+	tests := []string{"env", ""}
+
+	for _, tt := range tests {
+		t.Run(tt, func(t *testing.T) {
+			cfg, err := Load[replaceTextConfig]("app", WithEnv(map[string]string{"APP_VALUE": tt, "APP_POINTER": tt}))
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := appendTextList{raw}
+			want := appendTextList{tt}
 			if !reflect.DeepEqual(cfg.Value, want) || cfg.Pointer == nil || !reflect.DeepEqual(*cfg.Pointer, want) {
 				t.Fatalf("value=%v pointer=%v, want %v", cfg.Value, cfg.Pointer, want)
 			}
 		})
 	}
 	cfg, err := Load[replaceTextConfig]("app", WithEnv(nil))
-	if err != nil || !reflect.DeepEqual(cfg.Value, appendTextList{"default"}) || cfg.Pointer == nil || !reflect.DeepEqual(*cfg.Pointer, appendTextList{"default"}) {
+	if err != nil || !reflect.DeepEqual(cfg.Value, appendTextList{"default"}) || cfg.Pointer == nil ||
+		!reflect.DeepEqual(*cfg.Pointer, appendTextList{"default"}) {
 		t.Fatalf("missing ENV changed defaults: %+v, %v", cfg, err)
 	}
 }
-
-type money struct{ cents int64 }
 
 func (m *money) UnmarshalText(text []byte) error {
 	parsed, err := strconv.ParseInt(string(text), 10, 64)
@@ -60,10 +68,6 @@ func (m *money) UnmarshalText(text []byte) error {
 
 func (m money) MarshalText() ([]byte, error) {
 	return []byte(strconv.FormatInt(m.cents, 10)), nil
-}
-
-type moneyConfig struct {
-	Price money `env:"PRICE"`
 }
 
 func (c *moneyConfig) SetDefaults() {
@@ -81,11 +85,12 @@ func (c moneyConfig) Validate() error {
 func TestCustomTypeParsesThroughItsOwnTextForm(t *testing.T) {
 	t.Parallel()
 
-	env := map[string]string{
-		"APP_PRICE": "1250",
-	}
-
-	cfg, err := Load[moneyConfig]("app", WithEnv(env))
+	cfg, err := Load[moneyConfig](
+		"app",
+		WithEnv(map[string]string{
+			"APP_PRICE": "1250",
+		}),
+	)
 	if err != nil {
 		t.Fatalf("fill: %v", err)
 	}
@@ -116,11 +121,12 @@ func TestCustomTypeKeepsItsDefaultAndRendersIt(t *testing.T) {
 func TestCustomTypeReportsItsOwnParseError(t *testing.T) {
 	t.Parallel()
 
-	env := map[string]string{
-		"APP_PRICE": "free",
-	}
-
-	_, err := Load[moneyConfig]("app", WithEnv(env))
+	_, err := Load[moneyConfig](
+		"app",
+		WithEnv(map[string]string{
+			"APP_PRICE": "free",
+		}),
+	)
 	if err == nil {
 		t.Fatal("a value the type rejects was accepted")
 	}
@@ -133,11 +139,12 @@ func TestCustomTypeReportsItsOwnParseError(t *testing.T) {
 func TestCustomTypeIsValidatedByTheConfig(t *testing.T) {
 	t.Parallel()
 
-	env := map[string]string{
-		"APP_PRICE": "0",
-	}
-
-	_, err := Load[moneyConfig]("app", WithEnv(env))
+	_, err := Load[moneyConfig](
+		"app",
+		WithEnv(map[string]string{
+			"APP_PRICE": "0",
+		}),
+	)
 	if err == nil || !strings.Contains(err.Error(), "price must be positive") {
 		t.Fatalf("Validate did not see the parsed value: %v", err)
 	}
@@ -168,7 +175,7 @@ func TestCustomTypeInCollections(t *testing.T) {
 	}
 }
 
-func TestUntaggedFieldHoldingAStructIsNotConfiguration(t *testing.T) {
+func TestUntaggedStructFieldIsNotConfiguration(t *testing.T) {
 	got := names(manifested[struct {
 		Host   string `env:"HOST"`
 		Prices []money

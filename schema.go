@@ -8,6 +8,13 @@ import (
 	"strings"
 )
 
+// SensitiveValue marks a value that must not be disclosed by configuration tooling.
+// The marker is inspected by type and is never called. Applications can use
+// secret.Secret from github.com/uchaloop/secret/v2 or implement the marker on their own types.
+type SensitiveValue interface{ IsSensitive() }
+
+var secretValueType = reflect.TypeFor[SensitiveValue]()
+
 type fieldSpec struct {
 	Name, Type           string
 	format               string
@@ -20,15 +27,42 @@ type fieldSpec struct {
 	parse                parser
 }
 
+type schemaCompiler struct {
+	instancePrefix  string
+	isSharedEnabled bool
+	fields          []fieldSpec
+	errs            []error
+}
+
+type descriptor struct {
+	goType       string
+	instanceName string
+	prefix       string
+	fields       []fieldSpec
+	defaults     func() any
+}
+
+func makeDescriptor[T any](name string, opts []ConfigOption) (descriptor, error) {
+	set, fields, err := prepareConfig[T](name, opts)
+	d := descriptor{
+		goType:       displayType(reflect.TypeFor[T]()),
+		instanceName: set.name,
+		prefix:       set.prefix,
+		fields:       fields,
+	}
+	if err != nil {
+		return d, err
+	}
+
+	d.defaults = makeDefaults[T]
+
+	return d, nil
+}
+
 func prepareConfig[T any](name string, opts []ConfigOption) (configSettings, []fieldSpec, error) {
 	settings, err := resolveSettings[T](name, opts)
 	if err != nil {
-		return settings, nil, attachConfigInstance(name, makeConfigError(
-			ErrorDeclaration,
-			"",
-			"",
-			err,
-		))
+		return settings, nil, attachConfigInstance(name, makeConfigError(ErrorDeclaration, "", "", err))
 	}
 
 	fields, err := compileSchema(reflect.TypeFor[T](), settings.prefix, settings.isSharedEnabled)
@@ -43,14 +77,8 @@ func compileSchema(root reflect.Type, prefix string, isSharedEnabled bool) ([]fi
 	compiler := schemaCompiler{instancePrefix: prefix, isSharedEnabled: isSharedEnabled}
 	compiler.walk(root, "", "", nil, false)
 	compiler.errs = append(compiler.errs, checkCollisions(compiler.fields)...)
-	return compiler.fields, errors.Join(compiler.errs...)
-}
 
-type schemaCompiler struct {
-	instancePrefix  string
-	isSharedEnabled bool
-	fields          []fieldSpec
-	errs            []error
+	return compiler.fields, errors.Join(compiler.errs...)
 }
 
 func checkCollisions(fieldSpecs []fieldSpec) []error {
@@ -85,18 +113,27 @@ func (c *schemaCompiler) walk(t reflect.Type, prefix, path string, parent []int,
 	for field := range t.Fields() {
 		fieldPath := path + field.Name
 		if key, err := c.addField(field, prefix, fieldPath, parent, isSharedByParent); err != nil {
-			c.errs = append(c.errs, makeConfigError(ErrorDeclaration, key, fieldPath, fmt.Errorf("field %s: %w", fieldPath, err)))
+			c.errs = append(
+				c.errs,
+				makeConfigError(ErrorDeclaration, key, fieldPath, fmt.Errorf("field %s: %w", fieldPath, err)),
+			)
 		}
 	}
 }
 
-func (c *schemaCompiler) addField(f reflect.StructField, prefix, path string, parent []int, isSharedByParent bool) (string, error) {
+func (c *schemaCompiler) addField(
+	f reflect.StructField,
+	prefix, path string,
+	parent []int,
+	isSharedByParent bool,
+) (string, error) {
 	tag, isDeclared := f.Tag.Lookup("env")
 	doc, isDocDeclared := f.Tag.Lookup("envDoc")
 	if !f.IsExported() {
 		if isDeclared || isDocDeclared {
 			return "", errors.New("ENV declaration on an unexported field")
 		}
+
 		return "", nil
 	}
 	index := append(slices.Clip(parent), f.Index...)
@@ -110,12 +147,14 @@ func (c *schemaCompiler) addField(f reflect.StructField, prefix, path string, pa
 		} else if isNestedConfig(f.Type) {
 			return "", fmt.Errorf("config through %s must nest by value", f.Type.Kind())
 		}
+
 		return "", nil
 	}
 	if tag == "-" {
 		if isDocDeclared {
 			return "", errors.New("envDoc requires a named leaf")
 		}
+
 		return "", nil
 	}
 	parts := strings.Split(tag, ",")
@@ -131,6 +170,7 @@ func (c *schemaCompiler) addField(f reflect.StructField, prefix, path string, pa
 			return "", fmt.Errorf("invalid flags in %q", tag)
 		}
 		c.walk(f.Type, prefix+fragment, path+".", index, isSharedByParent || len(parts) == 2)
+
 		return "", nil
 	}
 	if !isValidEnvFragment(name) {
@@ -142,6 +182,7 @@ func (c *schemaCompiler) addField(f reflect.StructField, prefix, path string, pa
 	if !isShared {
 		spec.Name = c.instancePrefix + spec.Name
 	}
+
 	return spec.Name, c.addLeaf(f, spec, flags)
 }
 
@@ -150,15 +191,21 @@ func (c *schemaCompiler) addLeaf(f reflect.StructField, spec fieldSpec, flags []
 		return fmt.Errorf("invalid final ENV key %q", spec.Name)
 	}
 	err := spec.applyFlags(flags)
-	spec.IsSecret = slices.Contains(flags, "secret") || isSecretType(f.Type)
+	isSecret, typeErr := inspectField(f.Type)
+	spec.IsSecret = slices.Contains(flags, "secret") || isSecret
+	if err == nil {
+		err = typeErr
+	}
 	if err == nil {
 		var codec fieldCodec
+
 		codec, err = makeFieldCodec(f)
 		spec.parse, spec.render, spec.format = codec.parse, codec.render, codec.format
 	}
 	if err == nil || spec.IsSecret {
 		c.fields = append(c.fields, spec)
 	}
+
 	return err
 }
 
@@ -166,6 +213,7 @@ func (spec *fieldSpec) applyFlags(flags []string) error {
 	isSharedFlagSet := false
 	for _, flag := range flags {
 		var target *bool
+
 		switch flag {
 		case "secret":
 			target = &spec.IsSecret
@@ -186,6 +234,7 @@ func (spec *fieldSpec) applyFlags(flags []string) error {
 	if spec.IsRequired && spec.IsNotEmpty {
 		return errors.New("required and nonempty cannot be combined")
 	}
+
 	return nil
 }
 
@@ -199,6 +248,7 @@ func isValidEnvFragment(s string) bool {
 			return false
 		}
 	}
+
 	return len(s) > 0
 }
 
@@ -244,60 +294,11 @@ func isTypeVariableDeclared(t reflect.Type, seen map[reflect.Type]bool) bool {
 	return false
 }
 
-type descriptor struct {
-	goType       string
-	instanceName string
-	prefix       string
-	fields       []fieldSpec
-	defaults     func() any
-}
-
-func makeDescriptor[T any](name string, opts []ConfigOption) (descriptor, error) {
-	set, fields, err := prepareConfig[T](name, opts)
-	d := descriptor{
-		goType:       displayType(reflect.TypeFor[T]()),
-		instanceName: set.name,
-		prefix:       set.prefix,
-		fields:       fields,
-	}
-	if err == nil {
-		d.defaults = makeDefaults[T]
-	}
-	return d, err
-}
-
-var secretValueType = reflect.TypeFor[SensitiveValue]()
-
-// SensitiveValue marks a value that must not be disclosed by configuration tooling.
-// The marker is inspected by type and is never called. Applications can use
-// secret.Secret from github.com/uchaloop/secret/v2 or implement the marker on their own types.
-type SensitiveValue interface{ IsSensitive() }
-
-func isSecretType(t reflect.Type) bool { return isSensitiveType(t, make(map[reflect.Type]bool)) }
-
-func isSensitiveType(t reflect.Type, seen map[reflect.Type]bool) bool {
-	if seen[t] {
-		return false
-	}
-	seen[t] = true
-	if t.Implements(secretValueType) || reflect.PointerTo(t).Implements(secretValueType) {
-		return true
-	}
-
-	switch t.Kind() {
-	case reflect.Pointer, reflect.Slice, reflect.Array:
-		return isSensitiveType(t.Elem(), seen)
-	case reflect.Map:
-		return isSensitiveType(t.Key(), seen) || isSensitiveType(t.Elem(), seen)
-	}
-
-	return false
-}
-
 func displayType(t reflect.Type) string {
-	if t.Name() != "" && t.PkgPath() != "" {
+	if len(t.Name()) != 0 && len(t.PkgPath()) != 0 {
 		return t.PkgPath() + "." + t.Name()
 	}
+
 	return t.String()
 }
 
@@ -310,6 +311,7 @@ func appendRegistrationErrors(errs []error, registrations []*registration, repor
 	if err := checkIdentityConflicts(registrations, report); err != nil {
 		errs = append(errs, err)
 	}
+
 	return errs
 }
 
@@ -320,18 +322,25 @@ func checkIdentityConflicts(regs []*registration, report *LoadReport) error {
 	}
 	seen := make(map[identity]int)
 	var errs []error
+
 	for i, r := range regs {
-		key := identity{r.rootType, r.instanceName}
-		if first, exists := seen[key]; exists {
+		key := identity{typ: r.rootType, name: r.instanceName}
+		if first, ok := seen[key]; ok {
 			if report != nil {
 				report.Configs[first].Status = ConfigFailed
 				report.Configs[i].Status = ConfigFailed
 			}
-			errs = append(errs, &ConfigError{GoType: r.goType, InstanceName: r.instanceName, Kind: ErrorConflict, err: fmt.Errorf("registration %s %q occurs more than once", r.goType, r.instanceName)})
+			errs = append(errs, &ConfigError{
+				GoType:       r.goType,
+				InstanceName: r.instanceName,
+				Kind:         ErrorConflict,
+				err:          fmt.Errorf("registration %s %q occurs more than once", r.goType, r.instanceName),
+			})
 		} else {
 			seen[key] = i
 		}
 	}
+
 	return errors.Join(errs...)
 }
 
@@ -344,14 +353,26 @@ func snapshotRegistrations(regs []*registration) []*registration {
 			}
 		}
 	}
-	snapshot := make([]*registration, len(regs))
-	for i, r := range regs {
-		clone := *r
-		clone.fields = slices.Clone(r.fields)
-		for j := range clone.fields {
-			clone.fields[j].IsSecret = secrets[clone.fields[j].Name]
-		}
-		snapshot[i] = &clone
+
+	snapshot := slices.Clone(regs)
+	if len(secrets) == 0 {
+		return snapshot
 	}
+
+	for i, r := range regs {
+		for j, f := range r.fields {
+			if f.IsSecret || !secrets[f.Name] {
+				continue
+			}
+
+			if snapshot[i] == r {
+				clone := *r
+				clone.fields = slices.Clone(r.fields)
+				snapshot[i] = &clone
+			}
+			snapshot[i].fields[j].IsSecret = true
+		}
+	}
+
 	return snapshot
 }

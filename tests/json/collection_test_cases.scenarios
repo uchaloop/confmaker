@@ -1,0 +1,51 @@
+Feature: JSON collections in ENV
+
+  # TestJSONStructCollections
+  Scenario: A recursive collection round-trips through JSON
+    Given a map with numeric keys and arrays of nullable endpoints
+    When the loader reads the rendered collection
+    Then nested endpoints, durations and null pointers retain their values
+    And unknown and duplicate fields and null non-pointer structs are rejected
+
+  # TestJSONCodecDoesNotSuppressShapeCheck
+  Scenario: A type occurs inside and outside a custom codec
+    Given a codec that handles a field with a dynamic type
+    When the same field type appears in an ordinary JSON struct
+    Then registration rejects the unsupported field outside the codec
+
+  # TestJSONNestedSensitivity, TestJSONPrivateCodecRedaction
+  Scenario: An entire collection inherits sensitivity
+    Given a sensitive key, recursive member or private field behind a codec
+    When a manifest includes defaults or a decoder returns an error
+    Then sensitive defaults are redacted without calling their encoder
+    And the error does not expose the input or the decoder cause
+    And an ignored member of an ordinary struct does not mark it sensitive
+
+  # TestJSONTextMethodsTakePrecedence, TestJSONTextAppenderAndBytes
+  Scenario: Text codecs take precedence over JSON methods
+    Given a type with both text and JSON methods or an append-only text encoder
+    When the loader reads a rendered text default
+    Then the text representation round-trips
+    And null is rejected for a non-nullable text value
+
+  # TestJSONFloatKeys, TestJSONFloatKeyDefaults
+  Scenario: A custom floating-point key must equal itself
+    Given legacy, streaming and fallback JSON methods
+    When a method decodes a key as NaN
+    Then the error identifies the key in the nested collection
+    And a default containing such a key is unrenderable
+    And the same codec may accept NaN outside a key
+    And duplicate numeric keys are rejected
+
+  # TestJSONByteHints, TestParseByteSlice
+  Scenario: Empty input hints follow the native byte representation
+    Given a collection of bytes or a distinct type based on uint8
+    When the loader receives empty input
+    Then byte collections request base64 and distinct numeric types request arrays
+
+  # TestJSONNullAndEmpty, TestOrdinaryArrayLength
+  Scenario: Collection shape is preserved
+    Given an ordinary slice, map or fixed array
+    When the loader receives null or an empty collection
+    Then null clears nullable collections and empty collections stay allocated
+    And fixed arrays require the declared number of elements

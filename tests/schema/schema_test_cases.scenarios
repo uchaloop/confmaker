@@ -1,0 +1,49 @@
+Feature: Configuration declarations
+
+  # TestBindRejectsACollision, TestBindAllowsTheSameNameUnderDifferentPrefixes, TestSharedKeyResolution
+  Scenario: Resolve duplicate keys
+    Given two fields with matching names
+    When the compiler applies prefixes and sharing rules
+    Then distinct prefixes are independent and collisions require compatible sharing
+
+  # TestSecretPublishesNoDefault, TestSecretCollectionsAreSensitive
+  Scenario: Keep defaults private
+    Given a secret field or collection containing secrets
+    When the manifest requests defaults
+    Then sensitive values have no public default
+
+  # TestManifestReportsAnInvalidDeclaration, TestInstanceNameIsChecked, TestConfigErrorLabelsEveryLine, TestDeclarationErrorsNameTheFieldPath, TestDeclarationGrammar
+  Scenario: Report declaration errors
+    Given invalid instance names, field tags or nested declarations
+    When schema compilation reports the problems
+    Then diagnostics identify affected field paths and label each configuration error line
+
+  # TestUnreadableTypeIsRefusedWhenBound, TestPointerSchemaRestrictions, TestScalarPointersStillLoad, TestSupportedPointerBoundary
+  Scenario: Check pointer targets
+    Given pointers to scalars and unsupported field shapes
+    When the loader binds the schema
+    Then supported scalar pointers load and unreadable targets fail during binding
+
+  # TestDirectStructENVFieldIsRejected
+  Scenario: Reject a struct bound directly to one ENV key
+    Given a struct without a text decoder tagged as a single ENV value
+    When the loader checks the declaration
+    Then the declaration fails before decoding
+
+  # TestLoaderLoadsWithoutEncoder
+  Scenario: Load a value with a decoder and no encoder
+    Given a field that implements text decoding only
+    When the loader reads its ENV key
+    Then it decodes the value without requiring a default encoder
+
+  # TestUnknownLoaderOptionIsRefused, TestInvalidDeclarationFailsBeforeDefaults, TestInvalidRegistrationStopsBeforeSharedKeyDecode
+  Scenario: Reject invalid registrations early
+    Given an unknown option or invalid declaration with a shared key
+    When the loader prepares registrations
+    Then it reports the invalid input before invoking defaults or decoding the shared value
+
+  # TestLoadersDoNotShareValues
+  Scenario: Isolate loaders
+    Given two loaders for the same configuration type
+    When each loads its own values
+    Then the loaders do not share results

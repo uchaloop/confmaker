@@ -8,6 +8,11 @@ import (
 	"time"
 )
 
+var (
+	durationType        = reflect.TypeFor[time.Duration]()
+	textUnmarshalerType = reflect.TypeFor[encoding.TextUnmarshaler]()
+)
+
 type renderer func(reflect.Value) (string, error)
 
 type fieldCodec struct {
@@ -16,20 +21,26 @@ type fieldCodec struct {
 	render renderer
 }
 
+type parser func(target reflect.Value, raw string) error
+
 func makeFieldCodec(field reflect.StructField) (fieldCodec, error) {
 	t := field.Type
 	if t.Kind() == reflect.Pointer {
 		elem := t.Elem()
-		if elem.Kind() == reflect.Pointer || (!isTextForm(elem) && (isCollection(elem) || elem.Kind() == reflect.Struct)) {
+		if elem.Kind() == reflect.Pointer ||
+			(!isTextForm(elem) && (isCollection(elem) || elem.Kind() == reflect.Struct)) {
 			return fieldCodec{}, fmt.Errorf("pointer %s must refer to a scalar or text type", t)
 		}
 	}
 	if isCollection(t) && !isTextForm(t) {
-		parse, err := jsonParser(t)
-		return fieldCodec{parse: parse, render: renderJSON, format: "json"}, err
+		return fieldCodec{parse: jsonParser(t), render: renderJSON, format: "json"}, nil
 	}
 	parse, err := scalarParser(t)
-	return fieldCodec{parse: parse, render: renderValue, format: "text"}, err
+	if err != nil {
+		return fieldCodec{}, err
+	}
+
+	return fieldCodec{parse: parse, render: renderValue, format: "text"}, nil
 }
 
 func isCollection(t reflect.Type) bool {
@@ -37,15 +48,9 @@ func isCollection(t reflect.Type) bool {
 	case reflect.Array, reflect.Map, reflect.Slice:
 		return true
 	}
+
 	return false
 }
-
-var (
-	durationType        = reflect.TypeFor[time.Duration]()
-	textUnmarshalerType = reflect.TypeFor[encoding.TextUnmarshaler]()
-)
-
-type parser func(target reflect.Value, raw string) error
 
 func scalarParser(t reflect.Type) (parser, error) {
 	if isTextForm(t) {
@@ -127,12 +132,7 @@ func parseBool(target reflect.Value, raw string) error {
 func parseInt(target reflect.Value, raw string) error {
 	parsed, err := strconv.ParseInt(raw, 10, target.Type().Bits())
 	if err != nil {
-		return makeScalarParseErrorf(
-			err,
-			"%q is not %s",
-			raw,
-			target.Type(),
-		)
+		return makeScalarParseErrorf(err, "%q is not %s", raw, target.Type())
 	}
 
 	target.SetInt(parsed)
@@ -143,12 +143,7 @@ func parseInt(target reflect.Value, raw string) error {
 func parseUint(target reflect.Value, raw string) error {
 	parsed, err := strconv.ParseUint(raw, 10, target.Type().Bits())
 	if err != nil {
-		return makeScalarParseErrorf(
-			err,
-			"%q is not %s",
-			raw,
-			target.Type(),
-		)
+		return makeScalarParseErrorf(err, "%q is not %s", raw, target.Type())
 	}
 
 	target.SetUint(parsed)
@@ -159,12 +154,7 @@ func parseUint(target reflect.Value, raw string) error {
 func parseFloat(target reflect.Value, raw string) error {
 	parsed, err := strconv.ParseFloat(raw, target.Type().Bits())
 	if err != nil {
-		return makeScalarParseErrorf(
-			err,
-			"%q is not %s",
-			raw,
-			target.Type(),
-		)
+		return makeScalarParseErrorf(err, "%q is not %s", raw, target.Type())
 	}
 
 	target.SetFloat(parsed)
@@ -201,10 +191,18 @@ func addressableValue(value reflect.Value) reflect.Value {
 func textOf(value reflect.Value) (string, bool, error) {
 	value = addressableValue(value)
 
+	if appender, isOK := reflect.TypeAssert[encoding.TextAppender](value.Addr()); isOK {
+		text, err := appender.AppendText(nil)
+		if err != nil {
+			return "", true, err
+		}
+
+		return string(text), true, nil
+	}
 	if marshaler, isOK := reflect.TypeAssert[encoding.TextMarshaler](value.Addr()); isOK {
 		text, err := marshaler.MarshalText()
 		if err != nil {
-			return string(text), true, err
+			return "", true, err
 		}
 
 		return string(text), true, nil
@@ -223,15 +221,15 @@ func renderValue(value reflect.Value) (string, error) {
 	}
 
 	if isTextForm(value.Type()) {
-		if text, isOK, err := textOf(value); isOK {
-			if err != nil {
-				return text, err
-			}
-
-			return text, nil
+		text, isOK, err := textOf(value)
+		if !isOK {
+			return "", fmt.Errorf("%s requires TextMarshaler or TextAppender", value.Type())
+		}
+		if err != nil {
+			return text, err
 		}
 
-		return "", fmt.Errorf("%s implements TextUnmarshaler but not TextMarshaler", value.Type())
+		return text, nil
 	}
 
 	if value.Type() == durationType {
@@ -248,12 +246,7 @@ func renderValue(value reflect.Value) (string, error) {
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		return strconv.FormatUint(value.Uint(), 10), nil
 	case reflect.Float32, reflect.Float64:
-		return strconv.FormatFloat(
-			value.Float(),
-			'g',
-			-1,
-			value.Type().Bits(),
-		), nil
+		return strconv.FormatFloat(value.Float(), 'g', -1, value.Type().Bits()), nil
 	default:
 		return "", fmt.Errorf("%s has no ENV text representation", value.Type())
 	}

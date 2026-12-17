@@ -1,0 +1,25 @@
+Feature: Default representations
+
+  # TestLoadDoesNotRenderDefaults, TestManifestRequiresEncoderForCustomDecoder, TestManifestAggregatesMarshalErrors
+  Scenario: Render only on request
+    Given custom decoders with missing or failing encoders
+    When the caller loads values and separately asks for rendered defaults
+    Then loading requires no rendering and the manifest collects all rendering failures
+
+  # TestPointerMarshalerInMapRoundTrips, TestDuplicateEncodedMapKeysAreRejected, TestDefaultsRenderForCollections
+  Scenario: Preserve collection identity
+    Given map entries with pointer marshalers and collections with defaults
+    When defaults are encoded and read back
+    Then valid values round-trip and duplicate encoded keys are rejected
+
+  # TestScalarRenderUsesParserSyntax, TestMarshalOnlyScalarUsesItsParserSyntax
+  Scenario: Use the syntax accepted by the parser
+    Given scalar types implementing String or only a text marshaler
+    When the manifest renders defaults
+    Then the output uses scalar syntax accepted on input
+
+  # TestNestedPointerDefaultsRejectedBeforeLoad
+  Scenario: Validate nested pointers
+    Given an unsupported nested pointer in a default
+    When the schema is bound
+    Then registration fails before loading

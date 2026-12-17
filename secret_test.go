@@ -9,6 +9,10 @@ import (
 	"github.com/uchaloop/secret/v2"
 )
 
+var errSensitiveInput = errors.New("sensitive cause")
+
+type sensitiveText string
+
 func TestPointerToSecretIsMasked(t *testing.T) {
 	variables := manifested[struct {
 		Password *secret.Secret `env:"PASSWORD"`
@@ -21,21 +25,24 @@ func TestPointerToSecretIsMasked(t *testing.T) {
 func TestSecretBehindPointersInCollectionIsRefused(t *testing.T) {
 	t.Parallel()
 
-	cases := map[string]error{
-		"map value": bindError[struct {
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{name: "map value", err: bindError[struct {
 			Passwords map[string]***secret.Secret `env:"PASSWORDS"`
-		}](t),
-		"map key": bindError[struct {
+		}](t)},
+		{name: "map key", err: bindError[struct {
 			Passwords map[**secret.Secret]string `env:"PASSWORDS"`
-		}](t),
-		"slice": bindError[struct {
+		}](t)},
+		{name: "slice", err: bindError[struct {
 			Passwords []***secret.Secret `env:"PASSWORDS"`
-		}](t),
+		}](t)},
 	}
 
-	for name, err := range cases {
-		if !strings.Contains(err.Error(), "unsupported pointer shape") {
-			t.Errorf("%s: %v", name, err)
+	for _, tt := range tests {
+		if !strings.Contains(tt.err.Error(), "unsupported pointer shape") {
+			t.Errorf("%s: %v", tt.name, tt.err)
 		}
 	}
 }
@@ -51,15 +58,11 @@ func TestParseErrorBehindPointersNeverPrintsTheValue(t *testing.T) {
 	}
 }
 
-type sensitiveText string
-
 func (*sensitiveText) IsSensitive() {}
 
 func (s *sensitiveText) UnmarshalText(b []byte) error {
 	return fmt.Errorf("do-not-disclose: %w", errSensitiveInput)
 }
-
-var errSensitiveInput = errors.New("sensitive cause")
 
 func TestSensitiveTagAndMarker(t *testing.T) {
 	_, err := Load[struct {

@@ -1,0 +1,31 @@
+Feature: Field parsing and rendering
+
+  # TestParseScalars, TestParseRejectsOutOfRange, TestParseUnsignedIntegers, TestParseRejectsABadFloat
+  Scenario: Respect scalar widths
+    Given signed, unsigned and floating-point fields
+    When the parser reads valid, malformed and out-of-range values
+    Then valid inputs retain their value and invalid syntax or overflow returns an error
+
+  # TestParseUsesTextUnmarshaler, TestRenderPointerReceiverText
+  Scenario: Use pointer text methods
+    Given a field with pointer receiver text methods
+    When the codec parses and renders a value
+    Then the custom methods supply its text representation
+
+  # TestParseSlices, TestParseMaps
+  Scenario: Read collections
+    Given slice and map fields
+    When the parser receives JSON collections
+    Then elements and keys populate the requested Go types
+
+  # TestParseRejectsUnsupportedKind, TestRenderNilPointer, TestPointerToAnUnreadableTypeIsRefused
+  Scenario: Distinguish nil from unsupported types
+    Given a nil pointer or an unreadable target
+    When the codec selects a parser or renders the pointer
+    Then unsupported kinds and unreadable targets fail while a nil pointer has no concrete value
+
+  # TestInvalidFieldCodec
+  Scenario: Unsupported secret fields have no usable codec
+    Given a secret field with a channel type
+    When the codec constructor rejects the field
+    Then it returns the zero codec and an error

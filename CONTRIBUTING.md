@@ -103,6 +103,17 @@ meaningful properties such as concurrency, secret handling or codec correctness;
 avoid tests that merely mirror implementation details. Support performance claims
 with relevant benchmarks and before/after results.
 
+## Test scenarios
+
+Describe behavior in English in `tests/<area>/*_test_cases.scenarios`.
+Place the top-level Go test names on one comma-separated comment line
+above each scenario. Use Given for the initial state, When for the action
+and Then for the observable result. Keep assertions and table cases in Go.
+Update the scenario and its tests together when behavior changes.
+
+Include secret integration tests under `tests/integration`. Examples,
+benchmarks, fuzz targets and individual subtests need no separate entry.
+
 ## Coverage
 
 CI runs `go test -count=1 -race -cover -timeout=3m ./...` and prints coverage

@@ -50,19 +50,14 @@ func ExampleDescribe() {
 		Host string `env:"HOST,required"`
 	}]("app")
 
-	described, err := confcli.Describe(
-		loader,
-		[]string{"-describe=env"},
-		os.Stdout,
-		confmaker.IncludeDefaults(),
-	)
+	isHandled, err := confcli.Describe(loader, []string{"-describe=env"}, os.Stdout, confmaker.IncludeDefaults())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 
 		return
 	}
 
-	if described {
+	if isHandled {
 		return
 	}
 

@@ -10,17 +10,30 @@ import (
 	"time"
 )
 
+var loaderDefaultCalls atomic.Int32
+
+var (
+	callbackDefaults atomic.Pointer[func()]
+	callbackValidate atomic.Pointer[func()]
+)
+
 type loaderConfig struct {
 	Host string `env:"HOST,nonempty"`
 }
 
-var loaderDefaultCalls atomic.Int32
-
-func (*loaderConfig) SetDefaults() { loaderDefaultCalls.Add(1) }
-
 type loaderOtherConfig struct {
 	Port int `env:"PORT,required"`
 }
+
+type callbackConfig struct {
+	Host string `env:"HOST"`
+}
+
+type lateConfig struct {
+	Host string `env:"HOST"`
+}
+
+func (*loaderConfig) SetDefaults() { loaderDefaultCalls.Add(1) }
 
 func TestValueBeforeLoad(t *testing.T) {
 	t.Parallel()
@@ -36,11 +49,9 @@ func TestValueBeforeLoad(t *testing.T) {
 func TestRegisterAfterLoad(t *testing.T) {
 	t.Parallel()
 
-	env := map[string]string{
+	loader := MakeLoader(WithEnv(map[string]string{
 		"CONFXLOADER_HOST": "db",
-	}
-
-	loader := MakeLoader(WithEnv(env))
+	}))
 	first := loader.Register[loaderConfig]("confxloader")
 	if err := loader.Load(); err != nil {
 		t.Fatal(err)
@@ -63,12 +74,10 @@ func TestRegisterAfterLoad(t *testing.T) {
 func TestFailedLoadHandsOutNoValues(t *testing.T) {
 	t.Parallel()
 
-	env := map[string]string{
+	loader := MakeLoader(WithEnv(map[string]string{
 		"CONFXLOADER_HOST": "db",
 		"CONFXOTHER_PORT":  "eighty",
-	}
-
-	loader := MakeLoader(WithEnv(env))
+	}))
 	good := loader.Register[loaderConfig]("confxloader")
 	loader.Register[loaderOtherConfig]("confxother")
 
@@ -78,7 +87,7 @@ func TestFailedLoadHandsOutNoValues(t *testing.T) {
 	}
 
 	cfg, valueErr := good.Value()
-	if valueErr == nil || valueErr.Error() != err.Error() || cfg != (loaderConfig{}) {
+	if !errors.Is(valueErr, err) || cfg != (loaderConfig{}) {
 		t.Fatalf("a config that loaded was handed out from a failed set: %+v, %v", cfg, valueErr)
 	}
 }
@@ -107,14 +116,13 @@ func TestLoadRunsOnce(t *testing.T) {
 func TestLoaderIsSafeForConcurrentUse(t *testing.T) {
 	t.Parallel()
 
-	env := map[string]string{
+	loader := MakeLoader(WithEnv(map[string]string{
 		"CONFXLOADER_HOST": "db",
-	}
-
-	loader := MakeLoader(WithEnv(env))
+	}))
 	handle := loader.Register[loaderConfig]("confxloader")
 
 	var wg sync.WaitGroup
+
 	for range 8 {
 		wg.Go(func() {
 			loader.Register[loaderOtherConfig]("confxother")
@@ -129,12 +137,10 @@ func TestLoaderIsSafeForConcurrentUse(t *testing.T) {
 func TestLoadReportsErrorsFromEveryValidConfig(t *testing.T) {
 	t.Parallel()
 
-	env := map[string]string{
+	loader := MakeLoader(WithEnv(map[string]string{
 		"CONFXLOADER_HSOT": "typo",
 		"CONFXOTHER_PORT":  "eighty",
-	}
-
-	loader := MakeLoader(WithEnv(env))
+	}))
 	loader.Register[loaderConfig]("confxloader")
 	loader.Register[loaderOtherConfig]("confxother")
 	loader.Register[loaderOtherConfig]("")
@@ -157,7 +163,10 @@ func TestLoadReportsErrorsFromEveryValidConfig(t *testing.T) {
 func TestNilLoaderOptionIsReported(t *testing.T) {
 	t.Parallel()
 
-	if err := MakeLoader(nil, WithEnv(nil)).Load(); err == nil || !strings.Contains(err.Error(), "load option must not be nil") {
+	if err := MakeLoader(
+		nil,
+		WithEnv(nil),
+	).Load(); err == nil || !strings.Contains(err.Error(), "load option must not be nil") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -169,15 +178,6 @@ func TestEmptyLoaderLoads(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-type callbackConfig struct {
-	Host string `env:"HOST"`
-}
-
-var (
-	callbackDefaults atomic.Pointer[func()]
-	callbackValidate atomic.Pointer[func()]
-)
 
 func (*callbackConfig) SetDefaults() {
 	if hook := callbackDefaults.Load(); hook != nil {
@@ -217,7 +217,8 @@ func waitForBlockedLoad(t *testing.T) {
 	for time.Now().Before(deadline) {
 		stacks := string(buf[:runtime.Stack(buf, true)])
 		for goroutine := range strings.SplitSeq(stacks, "\n\n") {
-			if strings.Contains(goroutine, "[chan receive") && strings.Contains(goroutine, "confmaker/v3.(*Loader).Load(") {
+			if strings.Contains(goroutine, "[chan receive") &&
+				strings.Contains(goroutine, "confmaker/v3.(*Loader).Load(") {
 				return
 			}
 		}
@@ -233,6 +234,7 @@ func TestUserCodeMayUseTheLoaderWhileItLoads(t *testing.T) {
 	handle := loader.Register[callbackConfig]("confxcallback")
 
 	var valueErr, lateErr error
+
 	validate := func() {
 		_, valueErr = handle.Value()
 		_, lateErr = loader.Register[loaderConfig]("confxlate").Value()
@@ -313,8 +315,8 @@ func TestPanicDuringLoadFinishesTheLoad(t *testing.T) {
 
 	<-started
 
-	waiting := make(chan error)
-	go func() { waiting <- loader.Load() }()
+	waitResult := make(chan error)
+	go func() { waitResult <- loader.Load() }()
 	waitForBlockedLoad(t)
 	close(release)
 
@@ -323,7 +325,7 @@ func TestPanicDuringLoadFinishesTheLoad(t *testing.T) {
 			t.Error("the panic did not reach the Load that ran it")
 		}
 
-		if err := <-waiting; !errors.Is(err, ErrLoadPanicked) {
+		if err := <-waitResult; !errors.Is(err, ErrLoadPanicked) {
 			t.Errorf("waiting Load: %v", err)
 		}
 
@@ -335,10 +337,6 @@ func TestPanicDuringLoadFinishesTheLoad(t *testing.T) {
 			t.Errorf("Value after the panic: %v", err)
 		}
 	})
-}
-
-type lateConfig struct {
-	Host string `env:"HOST"`
 }
 
 func (*lateConfig) SetDefaults() { panic("SetDefaults ran for a late registration") }
@@ -360,9 +358,15 @@ func TestConflictReportDoesNotDependOnRegistrationOrder(t *testing.T) {
 	t.Parallel()
 
 	var reports []string
-	for _, prefixes := range [][]string{{"CONFXA_", "CONFXB_", "CONFXA_", "CONFXB_"}, {"CONFXB_", "CONFXA_", "CONFXB_", "CONFXA_"}} {
+
+	tests := [][]string{
+		{"CONFXA_", "CONFXB_", "CONFXA_", "CONFXB_"},
+		{"CONFXB_", "CONFXA_", "CONFXB_", "CONFXA_"},
+	}
+
+	for _, tt := range tests {
 		loader := MakeLoader(WithEnv(nil))
-		for _, prefix := range prefixes {
+		for _, prefix := range tt {
 			loader.Register[loaderConfig]("confxsame", WithPrefix(prefix))
 		}
 
@@ -382,7 +386,10 @@ func TestInvalidRegistrationDoesNotHideOtherConfigs(t *testing.T) {
 	loader.Register[loaderOtherConfig]("confxother")
 
 	err := loader.Load()
-	for _, want := range []string{`required variable "HOST" is not set`, `required variable "CONFXOTHER_PORT" is not set`} {
+	for _, want := range []string{
+		`required variable "HOST" is not set`,
+		`required variable "CONFXOTHER_PORT" is not set`,
+	} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("report misses %q: %v", want, err)
 		}
@@ -401,9 +408,12 @@ func TestReportDoesNotDependOnRegistrationOrder(t *testing.T) {
 	}
 
 	var reports []string
-	for _, order := range [][]int{{0, 1, 2, 3, 4}, {4, 3, 2, 1, 0}, {2, 0, 4, 1, 3}} {
+
+	tests := [][]int{{0, 1, 2, 3, 4}, {4, 3, 2, 1, 0}, {2, 0, 4, 1, 3}}
+
+	for _, tt := range tests {
 		loader := MakeLoader(WithEnv(nil))
-		for _, i := range order {
+		for _, i := range tt {
 			adds[i](loader)
 		}
 
@@ -421,6 +431,7 @@ func TestZeroHandle(t *testing.T) {
 	t.Parallel()
 
 	var handle Handle[loaderConfig]
+
 	if _, err := handle.Value(); err == nil || !strings.Contains(err.Error(), "belongs to no loader") {
 		t.Fatalf("got %v", err)
 	}
@@ -441,8 +452,10 @@ func TestCopiedHandleSharesTypedResult(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, result := range []*Handle[config]{handle, &copied} {
-		value, err := result.Value()
+	tests := []*Handle[config]{handle, &copied}
+
+	for _, tt := range tests {
+		value, err := tt.Value()
 		if err != nil || value.Host != "database" {
 			t.Fatalf("after Load: %+v, %v", value, err)
 		}
@@ -452,11 +465,13 @@ func TestCopiedHandleSharesTypedResult(t *testing.T) {
 func TestHandleRegistrationMetadata(t *testing.T) {
 	loader := MakeLoader(WithEnv(nil))
 	handle := loader.Register[struct{}]("replica", WithPrefix("READ_"))
-	if handle.Name() != "replica" || !handle.BelongsTo(loader) || handle.BelongsTo(MakeLoader()) || handle.BelongsTo(nil) {
+	if handle.Name() != "replica" || !handle.BelongsTo(loader) || handle.BelongsTo(MakeLoader()) ||
+		handle.BelongsTo(nil) {
 		t.Fatal("incorrect metadata")
 	}
 
 	var nilHandle *Handle[struct{}]
+
 	if len(nilHandle.Name()) != 0 || nilHandle.BelongsTo(loader) {
 		t.Fatal("nil metadata")
 	}
@@ -476,7 +491,7 @@ func TestHandleRegistrationMetadata(t *testing.T) {
 	}
 }
 
-func TestConflictStopsLoadingBeforeDefaults(t *testing.T) {
+func TestConflictStopsLoadBeforeDefaults(t *testing.T) {
 	loaderDefaultCalls.Store(0)
 	loader := MakeLoader(WithEnv(nil))
 	loader.Register[loaderConfig]("app")
@@ -488,5 +503,33 @@ func TestConflictStopsLoadingBeforeDefaults(t *testing.T) {
 
 	if loaderDefaultCalls.Load() != 0 {
 		t.Fatal("conflict evaluated defaults")
+	}
+}
+
+func TestHandleValueWithoutOwner(t *testing.T) {
+	loader := MakeLoader(WithEnv(nil))
+	if err := loader.Load(); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name   string
+		handle *Handle[loaderConfig]
+		isLate bool
+	}{
+		{name: "nil", handle: nil},
+		{name: "zero", handle: &Handle[loaderConfig]{}},
+		{name: "late", handle: loader.Register[loaderConfig]("late"), isLate: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			value, err := tt.handle.Value()
+			if value != (loaderConfig{}) ||
+				err == nil ||
+				errors.Is(err, ErrRegisteredAfterLoad) != tt.isLate {
+				t.Fatalf("unexpected value %v or error %v", value, err)
+			}
+		})
 	}
 }

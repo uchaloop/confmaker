@@ -7,71 +7,6 @@ import (
 	"strings"
 )
 
-func checkName(name string) error {
-	if len(name) == 0 {
-		return nil
-	}
-
-	for _, r := range name {
-		isValid := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.'
-		if !isValid {
-			return fmt.Errorf(
-				"instance name %q may hold only lowercase letters, digits, and _ - . (found %q)",
-				name, r,
-			)
-		}
-	}
-
-	if strings.ContainsAny(name[:1]+name[len(name)-1:], "_-.") {
-		return fmt.Errorf("instance name %q may not start or end with a separator", name)
-	}
-
-	return nil
-}
-
-func checkPrefix(prefix string) error {
-	if len(prefix) == 0 {
-		return nil
-	}
-
-	for _, r := range prefix {
-		if !isEnvFragmentChar(r) {
-			return fmt.Errorf(
-				"environment prefix %q may hold only upper-case letters, digits, and _ (found %q)",
-				prefix, r,
-			)
-		}
-	}
-
-	if !strings.HasSuffix(prefix, "_") {
-		return fmt.Errorf("environment prefix %q must end with _, which separates it from the field's own name", prefix)
-	}
-
-	return nil
-}
-
-func defaultPrefix(name string) string {
-	if name == "" {
-		return ""
-	}
-	prefix := make([]byte, len(name)+1)
-
-	for i := range len(name) {
-		switch c := name[i]; {
-		case c >= 'a' && c <= 'z':
-			prefix[i] = c - ('a' - 'A')
-		case c == '-' || c == '.':
-			prefix[i] = '_'
-		default:
-			prefix[i] = c
-		}
-	}
-
-	prefix[len(name)] = '_'
-
-	return string(prefix)
-}
-
 // LoadOption is an option [Load] takes: every [ConfigOption] and every
 // [LoaderOption].
 type LoadOption interface {
@@ -110,17 +45,7 @@ type envSettings struct {
 
 type configOption func(*configSettings)
 
-func (o configOption) applyConfig(s *configSettings) { o(s) }
-
-func (configOption) describeOption() {}
-
-func (configOption) loadOption() {}
-
 type envOption func(*envSettings)
-
-func (o envOption) applyEnv(s *envSettings) { o(s) }
-
-func (envOption) loadOption() {}
 
 // WithPrefix overrides the environment prefix without changing the instance
 // name. An empty prefix disables the instance prefix. A nonempty prefix uses
@@ -136,6 +61,16 @@ func WithPrefix(prefix string) ConfigOption {
 func WithSharedFields() ConfigOption {
 	return configOption(func(s *configSettings) { s.isSharedEnabled = true })
 }
+
+func (o configOption) applyConfig(s *configSettings) { o(s) }
+
+func (configOption) describeOption() {}
+
+func (configOption) loadOption() {}
+
+func (o envOption) applyEnv(s *envSettings) { o(s) }
+
+func (envOption) loadOption() {}
 
 func resolveSettings[T any](name string, opts []ConfigOption) (configSettings, error) {
 	set := configSettings{name: name}
@@ -164,4 +99,66 @@ func resolveSettings[T any](name string, opts []ConfigOption) (configSettings, e
 	}
 
 	return set, nil
+}
+
+func checkName(name string) error {
+	if len(name) == 0 {
+		return nil
+	}
+
+	for _, r := range name {
+		isValid := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.'
+		if !isValid {
+			return fmt.Errorf("instance name %q may hold only lowercase letters, digits, and _ - . (found %q)", name, r)
+		}
+	}
+
+	if strings.ContainsAny(name[:1]+name[len(name)-1:], "_-.") {
+		return fmt.Errorf("instance name %q may not start or end with a separator", name)
+	}
+
+	return nil
+}
+
+func defaultPrefix(name string) string {
+	if len(name) == 0 {
+		return ""
+	}
+	prefix := make([]byte, len(name)+1)
+
+	for i := range len(name) {
+		switch c := name[i]; {
+		case c >= 'a' && c <= 'z':
+			prefix[i] = c - ('a' - 'A')
+		case c == '-' || c == '.':
+			prefix[i] = '_'
+		default:
+			prefix[i] = c
+		}
+	}
+
+	prefix[len(name)] = '_'
+
+	return string(prefix)
+}
+
+func checkPrefix(prefix string) error {
+	if len(prefix) == 0 {
+		return nil
+	}
+
+	for _, r := range prefix {
+		if !isEnvFragmentChar(r) {
+			return fmt.Errorf(
+				"environment prefix %q may hold only upper-case letters, digits, and _ (found %q)",
+				prefix, r,
+			)
+		}
+	}
+
+	if !strings.HasSuffix(prefix, "_") {
+		return fmt.Errorf("environment prefix %q must end with _, which separates it from the field's own name", prefix)
+	}
+
+	return nil
 }

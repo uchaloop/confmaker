@@ -1,0 +1,19 @@
+Feature: Manifest output
+
+  # TestExportPreparedManifest, TestWriteManifestJSON, TestWriteManifestMarkdown, TestEmptyManifestJSON, TestManifestExportRetainsSchema
+  Scenario: Export a snapshot
+    Given a prepared manifest with registrations or an empty result
+    When the caller writes JSON or Markdown
+    Then the output retains the declared schema and empty JSON has the expected shape
+
+  # TestManifestMarkdownEscaping, TestManifestMarkdownCode, TestMarkdownRegistrationHeadings, TestMarkdownUsesDeclaredPackageName
+  Scenario: Render readable Markdown
+    Given package names, registration headings and content containing markup
+    When the exporter renders Markdown
+    Then headings use the declared package name and special characters and code spans remain safe
+
+  # TestManifestExportErrors
+  Scenario: Report export errors
+    Given a failing writer or manifest operation
+    When the caller requests an export
+    Then the exporter returns the failure

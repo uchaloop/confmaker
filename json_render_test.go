@@ -3,29 +3,25 @@ package confmaker
 import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"errors"
 	"math"
 	"reflect"
 	"strconv"
 	"testing"
 )
 
-type jsonEncodeOnly int
+type dualTextEncoder struct {
+	calls *[]string
+	err   error
+}
 
-func (jsonEncodeOnly) MarshalJSON() ([]byte, error) { return []byte(`"encoded"`), nil }
+type jsonEncodeOnly int
 
 type jsonStreamEncodeOnly int
 
-func (*jsonStreamEncodeOnly) MarshalJSONTo(e *jsontext.Encoder) error {
-	return e.WriteToken(jsontext.String("encoded"))
-}
-
 type textEncodeOnly int
 
-func (textEncodeOnly) MarshalText() ([]byte, error) { return []byte("encoded"), nil }
-
 type textAppendOnly int
-
-func (textAppendOnly) AppendText(dst []byte) ([]byte, error) { return append(dst, "encoded"...), nil }
 
 type asymmetricJSONDefaults struct {
 	Legacy []jsonEncodeOnly                  `env:"LEGACY"`
@@ -34,6 +30,35 @@ type asymmetricJSONDefaults struct {
 	Append []textAppendOnly                  `env:"APPEND"`
 }
 
+type pairedJSONNumber int
+
+type jsonDecodeOnly int
+
+type jsonStreamDecodeOnly int
+
+type decoderOnlyDefaults struct {
+	Legacy []jsonDecodeOnly                  `env:"LEGACY"`
+	Stream map[string][]jsonStreamDecodeOnly `env:"STREAM"`
+}
+
+type pairedJSONDefault struct {
+	Values []pairedJSONNumber `env:"VALUES"`
+}
+
+type jsonNaNDefault struct {
+	Values []map[floatStructKey]int `env:"VALUES"`
+}
+
+func (jsonEncodeOnly) MarshalJSON() ([]byte, error) { return []byte(`"encoded"`), nil }
+
+func (*jsonStreamEncodeOnly) MarshalJSONTo(e *jsontext.Encoder) error {
+	return e.WriteToken(jsontext.String("encoded"))
+}
+
+func (textEncodeOnly) MarshalText() ([]byte, error) { return []byte("encoded"), nil }
+
+func (textAppendOnly) AppendText(dst []byte) ([]byte, error) { return append(dst, "encoded"...), nil }
+
 func (c *asymmetricJSONDefaults) SetDefaults() {
 	c.Legacy = []jsonEncodeOnly{7}
 	c.Stream = map[string][]jsonStreamEncodeOnly{"key": {7}}
@@ -41,12 +66,11 @@ func (c *asymmetricJSONDefaults) SetDefaults() {
 	c.Append = []textAppendOnly{7}
 }
 
-type pairedJSONNumber int
-
 func (v pairedJSONNumber) MarshalJSON() ([]byte, error) { return json.Marshal(strconv.Itoa(int(v))) }
 
 func (v *pairedJSONNumber) UnmarshalJSON(raw []byte) error {
 	var text string
+
 	if err := json.Unmarshal(raw, &text); err != nil {
 		return err
 	}
@@ -55,16 +79,13 @@ func (v *pairedJSONNumber) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 	*v = pairedJSONNumber(n)
+
 	return nil
 }
-
-type jsonDecodeOnly int
 
 func (v *jsonDecodeOnly) UnmarshalJSON(raw []byte) error {
 	return (*pairedJSONNumber)(v).UnmarshalJSON(raw)
 }
-
-type jsonStreamDecodeOnly int
 
 func (v *jsonStreamDecodeOnly) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	raw, err := dec.ReadValue()
@@ -73,11 +94,6 @@ func (v *jsonStreamDecodeOnly) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	}
 
 	return (*pairedJSONNumber)(v).UnmarshalJSON(raw)
-}
-
-type decoderOnlyDefaults struct {
-	Legacy []jsonDecodeOnly                  `env:"LEGACY"`
-	Stream map[string][]jsonStreamDecodeOnly `env:"STREAM"`
 }
 
 func (c *decoderOnlyDefaults) SetDefaults() {
@@ -106,13 +122,10 @@ func TestJSONDecoderOnlyDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(cfg.Legacy, []jsonDecodeOnly{8}) || !reflect.DeepEqual(cfg.Stream["key"], []jsonStreamDecodeOnly{9}) {
+	if !reflect.DeepEqual(cfg.Legacy, []jsonDecodeOnly{8}) ||
+		!reflect.DeepEqual(cfg.Stream["key"], []jsonStreamDecodeOnly{9}) {
 		t.Fatalf("custom decoding changed: %+v", cfg)
 	}
-}
-
-type pairedJSONDefault struct {
-	Values []pairedJSONNumber `env:"VALUES"`
 }
 
 func (c *pairedJSONDefault) SetDefaults() { c.Values = []pairedJSONNumber{7} }
@@ -151,13 +164,13 @@ func TestJSONAsymmetricDefaultEncoders(t *testing.T) {
 		"APP_TEXT":   "[8]",
 		"APP_APPEND": "[8]",
 	}))
-	if err != nil || !reflect.DeepEqual(cfg.Legacy, []jsonEncodeOnly{8}) || !reflect.DeepEqual(cfg.Stream["key"], []jsonStreamEncodeOnly{8}) || !reflect.DeepEqual(cfg.Text, []textEncodeOnly{8}) || !reflect.DeepEqual(cfg.Append, []textAppendOnly{8}) {
+	if err != nil ||
+		!reflect.DeepEqual(cfg.Legacy, []jsonEncodeOnly{8}) ||
+		!reflect.DeepEqual(cfg.Stream["key"], []jsonStreamEncodeOnly{8}) ||
+		!reflect.DeepEqual(cfg.Text, []textEncodeOnly{8}) ||
+		!reflect.DeepEqual(cfg.Append, []textAppendOnly{8}) {
 		t.Fatalf("numeric load changed: %+v %v", cfg, err)
 	}
-}
-
-type jsonNaNDefault struct {
-	Values []map[floatStructKey]int `env:"VALUES"`
 }
 
 func (c *jsonNaNDefault) SetDefaults() {
@@ -171,5 +184,65 @@ func TestJSONRejectsNonReflexiveDefaultKeys(t *testing.T) {
 	}
 	if m.Configs[0].Variables[0].Default.State != DefaultUnrenderable || len(m.Problems) != 1 {
 		t.Fatalf("invalid default exported: %+v", m)
+	}
+}
+
+func (*dualTextEncoder) UnmarshalText([]byte) error { return nil }
+
+func (v dualTextEncoder) AppendText(dst []byte) ([]byte, error) {
+	*v.calls = append(*v.calls, "append")
+	if v.err != nil {
+		return nil, v.err
+	}
+
+	return append(dst, "encoded"...), nil
+}
+
+func (v dualTextEncoder) MarshalText() ([]byte, error) {
+	*v.calls = append(*v.calls, "marshal")
+	if v.err != nil {
+		return nil, v.err
+	}
+
+	return []byte("encoded"), nil
+}
+
+func TestTextAppenderPriority(t *testing.T) {
+	t.Parallel()
+
+	failure := errors.New("append failed")
+	tests := []struct {
+		name     string
+		isJSON   bool
+		expected string
+		err      error
+	}{
+		{name: "scalar", expected: "encoded"},
+		{name: "collection", isJSON: true, expected: `["encoded"]`},
+		{name: "scalar error", err: failure},
+		{name: "collection error", isJSON: true, err: failure},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				calls []string
+				text  string
+				err   error
+			)
+
+			value := dualTextEncoder{calls: &calls, err: tt.err}
+			if tt.isJSON {
+				text, err = renderJSON(reflect.ValueOf([]dualTextEncoder{value}))
+			} else {
+				text, err = renderValue(reflect.ValueOf(value))
+			}
+			if !errors.Is(err, tt.err) || text != tt.expected {
+				t.Fatalf("text %q, error %v", text, err)
+			}
+			if len(calls) != 1 || calls[0] != "append" {
+				t.Fatalf("unexpected encoder calls %v", calls)
+			}
+		})
 	}
 }

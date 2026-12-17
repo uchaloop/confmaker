@@ -1,0 +1,20 @@
+Feature: JSON default safety
+
+  # TestJSONDecoderOnlyDefaults, TestJSONPairedCodecsRemainSupported, TestJSONAsymmetricDefaultEncoders
+  Scenario: Match encoders to decoders
+    Given paired methods or one-sided custom JSON methods
+    When a manifest evaluates nonzero defaults
+    Then compatible pairs round-trip and incompatible encodings do not silently change future input
+
+  # TestJSONRejectsNonReflexiveDefaultKeys
+  Scenario: Reject non-reflexive default keys
+    Given a default map containing a key unequal to itself
+    When the manifest tries to render it
+    Then the default is unrenderable
+
+  # TestTextAppenderPriority
+  Scenario: A text type implements both encoders
+    Given equivalent AppendText and MarshalText implementations
+    When a scalar or collection default is rendered
+    Then AppendText runs exactly once and MarshalText never runs
+    And an AppendText failure preserves the cause and returns no text

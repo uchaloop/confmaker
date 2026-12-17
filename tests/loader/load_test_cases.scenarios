@@ -1,0 +1,43 @@
+Feature: Loading one configuration
+
+  # TestLoadReadsPrefixedVariables, TestInstancesReadTheirOwnPrefix, TestPrefixFromDashedName, TestWithPrefixOverridesName, TestLoadUsesExplicitName
+  Scenario: Resolve instance names
+    Given two named instances and a dashed name
+    When each instance loads its environment
+    Then keys use the normalized name unless an explicit prefix overrides it
+
+  # TestLoadLeavesUntaggedFieldsZero, TestNestedStructPrefix, TestSecretWithoutEnvTagStaysZero
+  Scenario: Select tagged fields
+    Given nested prefixes and untagged fields including a secret
+    When the environment supplies matching names
+    Then nested keys include the parent prefix and untagged fields remain zero
+
+  # TestInvalidPrefixIsRefused, TestLoadTakesBothKindsOfOption, TestLoadRefusesNilAndInvalidRegistrations
+  Scenario: Apply load options
+    Given loader and registration options
+    When Load constructs a registration
+    Then both option kinds take effect and invalid prefixes or nil registrations return errors
+
+  # TestSetDefaultsSurvivesAnUnsetVariable, TestSetVariableOverridesTheDefault, TestEmptyVariableAssignsTheEmptyValue
+  Scenario: Override a default
+    Given a field initialized by SetDefaults
+    When its variable is absent, present or explicitly empty
+    Then absence preserves the default and a supplied value replaces it even when empty
+
+  # TestRequiredSecretMustBeSet, TestNotEmptyRejectsAnEmptyVariable, TestRequiredIsAboutTheVariableNotTheValue, TestSecretReadsAnyText
+  Scenario: Distinguish presence from content
+    Given a required variable and a nonempty variable
+    When a key is omitted or contains empty text
+    Then required checks presence, nonempty rejects empty text and a present secret accepts arbitrary text
+
+  # TestValidateFailureFailsLoad, TestPointerReceiverValidateRuns, TestValidateRunsAfterEnvironment, TestLoadPreservesValidationContextAndCause
+  Scenario: Validate the final configuration
+    Given a validator with a pointer receiver
+    When environment values replace defaults and validation fails
+    Then the error retains the validation context and original cause
+
+  # TestLoadReportsEveryFieldProblemAtOnce, TestLoadReportsEveryProblem
+  Scenario: Collect independent failures
+    Given several invalid fields
+    When Load completes processing
+    Then one result reports all field problems
