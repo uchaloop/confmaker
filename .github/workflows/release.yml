@@ -2,8 +2,7 @@ name: Release
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -12,84 +11,276 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag-oid: ${{ steps.signed.outputs.tag-oid }}
+      module: ${{ steps.notes.outputs.module }}
+      proxy-version: ${{ steps.notes.outputs.proxy-version }}
+      prerelease: ${{ steps.notes.outputs.prerelease }}
+      notes: ${{ steps.notes.outputs.notes }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify signed release tag
+        id: signed
+        env:
+          SIGNING_KEYS: ${{ vars.UCHALOOP_SIGNING_KEYS }}
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error::$1" >&2
+            exit 1
+          }
+
+          trust=$(mktemp "$RUNNER_TEMP/signers.XXXXXXXX")
+          trap 'rm -f "$trust"' EXIT
+          while read -r kind key _; do
+            test -n "$kind" || continue
+            test "$kind" = ssh-ed25519 || fail "Expected Ed25519 public keys in UCHALOOP_SIGNING_KEYS"
+            printf 'ssh-ed25519 %s\n' "$key" | ssh-keygen -E sha256 -lf - >/dev/null 2>&1 ||
+              fail "Invalid public key in UCHALOOP_SIGNING_KEYS"
+            printf 'uchaloop namespaces="git" ssh-ed25519 %s\n' "$key" >> "$trust"
+          done <<< "${SIGNING_KEYS//$'\r'/}"
+          test -s "$trust" || fail "Configure UCHALOOP_SIGNING_KEYS"
+
+          oid=$(git rev-parse --verify --quiet "refs/tags/$GITHUB_REF_NAME^{tag}") ||
+            fail "Expected an annotated tag"
+          name=$(git -c gpg.ssh.allowedSignersFile="$trust" -c gpg.program=/bin/false \
+            -c gpg.x509.program=/bin/false verify-tag --format='%(tag)' "$oid" 2>/dev/null) ||
+            fail "Expected a trusted SSH signature"
+          test "$name" = "$GITHUB_REF_NAME" || fail "Signed tag name does not match the ref"
+          target=$(git cat-file tag "$oid" | sed -n '1,2p')
+          test "$target" = "$(printf 'object %s\ntype commit' "$GITHUB_SHA")" ||
+            fail "The tag must point directly to the event commit"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA" || fail "Unexpected checkout commit"
+          echo "tag-oid=$oid" >> "$GITHUB_OUTPUT"
+
+      - name: Validate version and prepare release notes
+        id: notes
+        env:
+          GOWORK: "off"
+          GOTOOLCHAIN: local
+          GOPROXY: "off"
+          GOENV: "off"
+          GOFLAGS: ""
+        shell: python
+        run: |
+          import datetime
+          import json
+          import os
+          import pathlib
+          import re
+          import secrets
+          import subprocess
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          number = r"(?:0|[1-9][0-9]*)"
+          identifier = rf"(?:{number}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+          base = rf"v({number})\.({number})\.({number})"
+          match = re.fullmatch(rf"{base}(?:-({identifier}(?:\.{identifier})*))?", tag)
+          if not match:
+              raise SystemExit("Expected vMAJOR.MINOR.PATCH[-PRERELEASE]")
+          version = tuple(map(int, match.groups()[:3]))
+          major = version[0]
+          prerelease = major == 0 or match[4] is not None
+
+          module = "github.com/uchaloop/confmaker" + (f"/v{major}" if major >= 2 else "")
+          config = json.loads(subprocess.check_output(["go", "mod", "edit", "-json", "go.mod"]))
+          if (config.get("Module") or {}).get("Path") != module:
+              raise SystemExit(f"Expected module {module} for {tag}")
+          if not config.get("Go") or "Toolchain" in config:
+              raise SystemExit("Expected go directive and no toolchain")
+          if any(not item["New"].get("Version") for item in config.get("Replace") or []):
+              raise SystemExit("Local replace in published module")
+
+          EMPTY = re.compile(
+              r"#{1,6}(?:\s.*)?|\[[^]]+\]:\s+.*|(?:[-*+]|\d+[.)])(?:\s+\[[ xX]\])?|"
+              r"(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,}"
+          )
+          FOOTER = re.compile(r"\[(?:Unreleased|[0-9]+\.[0-9]+\.[0-9]+(?:-[\w.-]+)?)\]:[ \t]+.+")
+
+          def changelog_body(text, version):
+              title = "[" + version[1:] + "]"
+              header = fence = None
+              selected = comment = content = False
+              lines = []
+              for line in text.splitlines():
+                  if fence:
+                      if selected:
+                          lines.append(line)
+                      if re.fullmatch(r" {0,3}" + fence + r"[ \t]*", line):
+                          fence = None
+                      elif selected and line.strip():
+                          content = True
+                      continue
+                  opening = not comment and re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+                  if opening:
+                      marker = opening[1]
+                      fence = marker[0] + "{%d,}" % len(marker)
+                      if selected:
+                          lines.append(line)
+                      continue
+                  # Any H2 ends the section. Only a canonical dated heading can start it.
+                  heading = not comment and re.match(r"^ {0,3}##(?:[ \t]+|$)", line)
+                  if heading:
+                      selected = line[heading.end():].startswith(title)
+                      if selected:
+                          if header is not None:
+                              return None
+                          header = line
+                      continue
+                  if selected:
+                      lines.append(line)
+                  visible = ""
+                  while line:
+                      prefix, token, line = line.partition("-->" if comment else "<!--")
+                      if not comment:
+                          visible += prefix
+                      if token:
+                          comment = not comment
+                  visible = re.sub(r"^(?:>\s*)+", "", visible.strip())
+                  if selected and visible and not EMPTY.fullmatch(visible):
+                      content = True
+              date = re.fullmatch(r"## " + re.escape(title) + r" - ([0-9]{4}-[0-9]{2}-[0-9]{2})", header or "")
+              if not date or not content or selected and (comment or fence):
+                  return None
+              try:
+                  datetime.date.fromisoformat(date[1])
+              except ValueError:
+                  return None
+              while lines and (not lines[-1].strip() or FOOTER.fullmatch(lines[-1])):
+                  lines.pop()
+              return "\n".join(lines).strip("\n")
+
+          body = changelog_body(pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8"), tag)
+          if body is None:
+              raise SystemExit(f"Expected one dated, non-empty changelog section for {tag}")
+
+          tags = subprocess.check_output(["git", "tag", "--merged", "HEAD"], text=True)
+          previous = None
+          for value in tags.splitlines():
+              candidate = re.fullmatch(base, value)
+              if not candidate:
+                  continue
+              key = tuple(map(int, candidate.groups()))
+              if key < version and (previous is None or key > previous[0]):
+                  previous = (key, value)
+          if previous:
+              repo = os.environ["GITHUB_SERVER_URL"] + "/" + os.environ["GITHUB_REPOSITORY"]
+              body += f"\n\n**Full Changelog**: {repo}/compare/{previous[1]}...{tag}"
+
+          proxy_version = re.sub("[A-Z]", lambda m: "!" + m[0].lower(), tag)
+          delimiter = secrets.token_hex(24)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"proxy-version={proxy_version}", file=output)
+              print(f"module={module}", file=output)
+              print(f"prerelease={str(prerelease).lower()}", file=output)
+              print(f"notes<<{delimiter}\n{body}\n{delimiter}", file=output)
+
   checks:
+    needs: prepare
     uses: ./.github/workflows/ci.yml
-    secrets:
-      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
   release:
-    needs: checks
+    needs: [prepare, checks]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          # The whole history, so the previous tag can be found for the
-          # comparison link.
-          fetch-depth: 0
-
-      - name: Validate the module version tag
-        run: |
-          # This module uses /v3, so release tags must use major version 3.
-          number='(0|[1-9][0-9]*)'
-          identifier="($number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
-          pattern="^v3\.$number\.$number(-$identifier(\.$identifier)*)?$"
-          if [[ ! "$GITHUB_REF_NAME" =~ $pattern ]]; then
-            echo "Invalid module version tag: $GITHUB_REF_NAME" >&2
-            exit 1
-          fi
-
-      - name: Take the release notes from the changelog
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-
-          awk -v v="$version" '
-            $1 == "##" && $2 == "[" v "]" { found = 1; next }
-            found && /^## / { exit }
-            found
-          ' CHANGELOG.md > notes.md
-
-          # A tag whose version is still filed under Unreleased would publish an
-          # empty release. Say so instead.
-          if ! grep -q '[^[:space:]]' notes.md; then
-            echo "CHANGELOG.md has no section for ${version}" >&2
-            exit 1
-          fi
-
-          # Ignore historical nested-module tags when finding the previous release.
-          previous="$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
-          if [ -n "$previous" ]; then
-            printf '\n**Full Changelog**: %s/compare/%s...%s\n' \
-              "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
-              "$previous" "${GITHUB_REF_NAME}" >> notes.md
-          fi
-
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          TAG_OID: ${{ needs.prepare.outputs.tag-oid }}
+          NOTES: ${{ needs.prepare.outputs.notes }}
         run: |
-          args=(--title "${GITHUB_REF_NAME}" --notes-file notes.md --verify-tag)
+          tag="$GITHUB_REF_NAME"
+          test -n "$NOTES"
+          api="repos/$GH_REPO"
+          # Retry reads only. A failed lookup must never authorize creation.
+          read_api() {
+            local delay
+            for delay in 0 2 5; do
+              sleep "$delay"
+              if gh api "$@" > response.json; then
+                return 0
+              fi
+            done
+            return 1
+          }
 
-          # GitHub prerelease status follows the version's prerelease suffix.
-          case "${GITHUB_REF_NAME}" in
-            v*-*) args+=(--prerelease --latest=false) ;;
+          read_api "$api/releases?per_page=100" --paginate --slurp
+          jq -e '
+            type == "array" and length > 0 and all(.[]; type == "array") and
+            all(.[][]; (.tag_name | type) == "string")
+          ' response.json >/dev/null
+          state=$(jq -er --arg tag "$tag" --argjson pre "$PRERELEASE" '
+            [ .[][] | select(.tag_name == $tag) ] |
+            if length == 0 then "missing"
+            elif length == 1 and .[0].draft == false and .[0].prerelease == $pre then "published"
+            else "conflict" end
+          ' response.json)
+
+          if [ "$state" = published ]; then
+            if ! jq -e --arg tag "$tag" '
+              def normalized: gsub("\r\n"; "\n") | sub("\n+$"; "");
+              .[][] | select(.tag_name == $tag) |
+              .name == $tag and ((.body // "" | normalized) == (env.NOTES | normalized))
+            ' response.json >/dev/null; then
+              echo "::warning::Published title or notes differ. Keeping the existing release unchanged."
+            fi
+          fi
+
+          # Bind publication to the signed object verified before CI.
+          read_api "$api/git/ref/tags/$tag"
+          if ! jq -e --arg ref "refs/tags/$tag" --arg oid "$TAG_OID" '
+            .ref == $ref and .object.type == "tag" and
+            ($oid | test("^[0-9a-f]{40}$")) and .object.sha == $oid
+          ' response.json >/dev/null; then
+            echo "::error::Remote tag differs from the verified tag object." >&2
+            exit 1
+          fi
+          case "$state" in
+            published)
+              echo "Release already published."
+              exit 0
+              ;;
+            missing) ;;
+            *)
+              echo "Existing draft or conflicting release for $tag." >&2
+              exit 1
+              ;;
           esac
 
-          gh release create "${GITHUB_REF_NAME}" "${args[@]}"
+          args=(--verify-tag --title "$tag" --notes-file -)
+          if [ "$PRERELEASE" = true ]; then
+            args+=(--prerelease --latest=false)
+          fi
+          printf '%s\n' "$NOTES" | gh release create "$tag" "${args[@]}"
 
   go-proxy:
-    needs: release
+    needs: [prepare, release]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
-      - name: Request the released version from the Go proxy
+      - name: Check version availability in the Go proxy
         env:
-          MODULE: github.com/uchaloop/confmaker/v3
+          MODULE: ${{ needs.prepare.outputs.module }}
+          VERSION: ${{ needs.prepare.outputs.proxy-version }}
         run: |
-          curl --fail --show-error --silent \
-            --retry 4 --retry-all-errors --retry-delay 5 --retry-max-time 180 \
-            --connect-timeout 10 --max-time 30 \
-            "https://proxy.golang.org/${MODULE}/@v/${GITHUB_REF_NAME}.info"
+          curl --fail --silent --show-error --connect-timeout 10 --max-time 30 \
+            --retry 3 --retry-all-errors --retry-delay 5 --retry-max-time 120 \
+            --output info.json "https://proxy.golang.org/$MODULE/@v/$VERSION.info"
+          jq -e --arg tag "$GITHUB_REF_NAME" '.Version == $tag' info.json
