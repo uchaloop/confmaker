@@ -2,69 +2,223 @@ name: CI
 
 on:
   push:
-    branches:
-      - main
-      - 'release/**'
-
+    branches: [main, 'release/**']
   pull_request:
-    branches:
-      - main
-      - 'release/**'
-
+    branches: [main, 'release/**']
   workflow_dispatch:
   workflow_call:
-    secrets:
-      CODECOV_TOKEN:
-        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref_type == 'branch' }}
+
+env:
+  GOWORK: 'off'
+  GOTOOLCHAIN: local
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      GOWORK: "off"
-
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@v7.0.1
         with:
-          go-version: '1.27.x'
-          check-latest: true
-          cache: false
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: go.sum
 
       - name: Check formatting
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then
-            echo "These files are not gofmt-ed:"
             echo "$unformatted"
             exit 1
           fi
 
-      - name: Check module dependencies
+      - name: Check Go directives
+        env:
+          DEPENDABOT_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          for file in go.mod; do
+            module=$(go mod edit -json "$file")
+            if jq -e 'has("Toolchain")' <<< "$module" >/dev/null; then
+              echo "::error file=$file::Remove the toolchain directive from this library module."
+              exit 1
+            fi
+
+            if [ "$DEPENDABOT_PR" = true ]; then
+              git show "$BASE_SHA:$file" > "$RUNNER_TEMP/base.mod"
+              before=$(go mod edit -json "$RUNNER_TEMP/base.mod" | jq -er '.Go')
+              after=$(jq -er '.Go' <<< "$module")
+              if [ "$before" != "$after" ]; then
+                echo "::error file=$file::Dependabot changed the minimum Go version from $before to $after."
+                exit 1
+              fi
+            fi
+          done
+
+      - name: Check module files
         run: go mod tidy -diff
+
+      - name: Build
+        run: go build ./...
 
       - name: Vet
         run: go vet ./...
 
-      - name: Test
-        run: go test -race -coverpkg=./... -covermode=atomic -coverprofile=coverage.out ./...
+      - name: Install apidiff
+        run: go install golang.org/x/exp/cmd/apidiff@v0.0.0-20261216152054-b7a3c825e62f
 
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          files: ./coverage.out
-          disable_search: true
-          token: ${{ secrets.CODECOV_TOKEN }}
-          fail_ci_if_error: true
+      - name: Select API baseline
+        id: baseline
+        env:
+          API_LEGACY_VERSION: v3.0.0
+          API_LEGACY_SHA: '99e0906f01d4adadd43924f219015b2e3bf6d2c8'
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_BRANCH: ${{ github.base_ref }}
+          LC_ALL: C
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --is-shallow-repository)" = false
+          test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
+          module=$(go mod edit -json | jq -er '.Module.Path')
+          root="github.com/$GITHUB_REPOSITORY"
+          if [[ "$module" == "$root" ]]; then
+            major=1
+          elif [[ "$module" =~ /v([2-9]|[1-9][0-9]+)$ ]]; then
+            major=${BASH_REMATCH[1]}
+            [[ "$module" == "$root/v$major" ]]
+          else
+            exit 1
+          fi
+          reference=HEAD
+          ref=$GITHUB_REF
+          if [[ "$ref" == refs/pull/* || "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && -n "$BASE_BRANCH" ]]
+            reference=$BASE_SHA
+            ref=refs/heads/$BASE_BRANCH
+            git merge-base --is-ancestor "$reference" HEAD
+          fi
+
+          target=
+          case "$ref" in
+            refs/heads/main) ;;
+            refs/heads/release/*) target=v${ref#refs/heads/release/} ;;
+            refs/tags/v"$major".*)
+              [[ "$ref" =~ ^refs/tags/(v${major}[.][0-9]+[.][0-9]+)(-[a-zA-Z0-9-]+([.][a-zA-Z0-9-]+)*)?$ ]]
+              target=${BASH_REMATCH[1]} ;;
+            refs/heads/*)
+              [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == "$ref" ]]
+              reference=refs/remotes/origin/main
+              git merge-base --is-ancestor "$reference" HEAD ;;
+            *) exit 1 ;;
+          esac
+
+          stable="^(v${major}[.](0|[1-9][0-9]*))[.](0|[1-9][0-9]*)$"
+          pattern="v$major.*"
+          history=()
+          if [[ -n "$target" ]]; then
+            [[ "$target" =~ $stable ]]
+            if [[ "${BASH_REMATCH[3]}" != 0 ]]; then
+              pattern="${BASH_REMATCH[1]}.*"
+            else
+              history=(--merged "$reference")
+            fi
+          fi
+          tags=$(git tag --list --sort=-v:refname "${history[@]}" "$pattern")
+          base=
+          while read -r tag; do
+            [[ "$tag" =~ $stable ]] || continue
+            if [[ -n "$target" ]]; then
+              ordered=$(printf '%s\n' "$tag" "$target" | sort -V)
+              [[ "$tag" != "$target" && "$ordered" == "$tag"$'\n'"$target" ]] || continue
+            fi
+            base=$tag
+            break
+          done <<< "$tags"
+
+          if [[ -z "$base" ]]; then
+            echo "::error::Missing stable API baseline"
+            exit 1
+          fi
+          commit=$(git rev-parse --verify "refs/tags/$base^{commit}")
+          kind=$(git cat-file -t "refs/tags/$base")
+          if [[ "$base" == "${API_LEGACY_VERSION:-}" ]]; then
+            [[ "$kind" == commit && "$commit" == "$API_LEGACY_SHA" ]]
+          else
+            [[ "$kind" == tag ]]
+          fi
+          git merge-base --is-ancestor "$commit" "$reference"
+          printf 'tag=%s\nsha=%s\n' "$base" "$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Check API compatibility against ${{ steps.baseline.outputs.tag }} (${{ steps.baseline.outputs.sha }})
+        env:
+          BASE_COMMIT: ${{ steps.baseline.outputs.sha }}
+          GOWORK: 'off'
+          GOTOOLCHAIN: local
+          GOFLAGS: -mod=readonly
+          LC_ALL: C
+        run: |
+          set -euo pipefail
+          [[ "$BASE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          mkdir "$RUNNER_TEMP/base"
+          git archive "$BASE_COMMIT" | tar -x -C "$RUNNER_TEMP/base"
+          metadata=$(go mod edit -json)
+          module=$(jq -er '.Module.Path' <<< "$metadata")
+          minimum=$(jq -er '.Go' <<< "$metadata")
+          go mod edit -json "$RUNNER_TEMP/base/go.mod" |
+            jq -e --arg path "$module" --arg go "$minimum" '.Module.Path == $path and .Go == $go' >/dev/null ||
+            { echo "::error::Module path or minimum Go version changed"; exit 1; }
+
+          public_packages() {
+            go list -f '{{if and (ne .Name "main") (or .GoFiles .CgoFiles)}}{{.ImportPath}} {{.Name}}{{end}}' ./... |
+              awk 'NF && $1 !~ /(^|\/)internal(\/|$)/' | sort -u
+          }
+
+          tmp=$(mktemp -d "$RUNNER_TEMP/api.XXXXXXXX")
+          (cd "$RUNNER_TEMP/base"; public_packages) > "$tmp/old"
+          public_packages > "$tmp/new"
+          test -s "$tmp/old"
+          test -s "$tmp/new"
+          comm -23 "$tmp/old" "$tmp/new" > "$tmp/removed"
+          if [[ -s "$tmp/removed" ]]; then
+            echo "::error::Public package removed or renamed"
+            sed 's/^/API: /' "$tmp/removed"
+            exit 1
+          fi
+
+          while read -r package _; do
+            echo "Checking $package"
+            rm -f "$tmp/old.api" "$tmp/new.api"
+            (cd "$RUNNER_TEMP/base"; apidiff -w "$tmp/old.api" "$package")
+            apidiff -w "$tmp/new.api" "$package"
+            test -s "$tmp/old.api"
+            test -s "$tmp/new.api"
+            apidiff -incompatible "$tmp/old.api" "$tmp/new.api" > "$tmp/report"
+            if [[ -s "$tmp/report" ]]; then
+              echo "::error::Incompatible public API changes"
+              sed 's/^/API: /' "$tmp/report"
+              exit 1
+            fi
+          done < "$tmp/old"
+
+      - name: Install Staticcheck
+        run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+
+      - name: Staticcheck
+        run: staticcheck ./...
+
+      - name: Test
+        run: go test -count=1 -race -cover -timeout=3m ./...

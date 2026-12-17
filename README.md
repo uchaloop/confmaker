@@ -2,7 +2,7 @@
 
 <p align="center"><img src="logo.png" alt="confmaker" width="240"></p>
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/uchaloop/confmaker/v3.svg)](https://pkg.go.dev/github.com/uchaloop/confmaker/v3) [![CI](https://github.com/uchaloop/confmaker/actions/workflows/ci.yml/badge.svg)](https://github.com/uchaloop/confmaker/actions/workflows/ci.yml) [![Coverage](https://codecov.io/gh/uchaloop/confmaker/branch/main/graph/badge.svg)](https://app.codecov.io/gh/uchaloop/confmaker) [![Release](https://img.shields.io/github/v/tag/uchaloop/confmaker?label=release)](https://github.com/uchaloop/confmaker/tags) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Go Reference](https://pkg.go.dev/badge/github.com/uchaloop/confmaker/v3.svg)](https://pkg.go.dev/github.com/uchaloop/confmaker/v3) [![CI](https://github.com/uchaloop/confmaker/actions/workflows/ci.yml/badge.svg)](https://github.com/uchaloop/confmaker/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/tag/uchaloop/confmaker?label=release)](https://github.com/uchaloop/confmaker/tags) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Load typed Go configuration from environment variables.** Declare fields on ordinary structs, register them at startup and use the same schema to describe the ENV keys your application reads. The runtime package uses only the Go standard library.
 

@@ -54,66 +54,34 @@ The public package [confcli](confcli/describe.go) documents and implements the d
 JSON and Markdown from a prepared manifest using the public API.
 [confexport/manifest_export_test.go](confexport/manifest_export_test.go) covers prepared manifests and JSON and Markdown output. The root test suite includes `integration/secret`.
 
-## Branches
+## Branches and commits
 
-Start each change from an up-to-date `main` and open its pull request against
-`main`. Use a short English description with hyphens in the branch name:
+Start a short-lived branch from an up-to-date `main` and target `main` in
+this repository, including when contributing from a fork. Use a short
+English branch name such as `fix/json-text-defaults`, `feat/manifest-option`,
+`docs/default-config-example`, `refactor/field-parser` or `ci/release-checks`.
 
-- `fix/json-text-defaults` for bug fixes.
-- `feat/manifest-option` for new features.
-- `docs/default-config-example` for documentation.
-- `refactor/field-parser` for internal restructuring.
-- `ci/release-checks` for workflow changes.
-
-For example, in a clone of this repository:
-
-```sh
-git switch main
-git pull --ff-only
-git switch -c fix/json-text-defaults
-```
-
-If contributing from a fork, update your branch from this repository's `main`
-and target this repository's `main` in the pull request. Maintainers use
-`release/<version>` branches for release preparation.
-
-These names are recommendations, not CI requirements. Issue numbers are optional.
-
-## Commit messages
-
-Start each commit subject with the source branch name, followed by a colon,
-a space and a short English description of the change:
+Start the commit subject with the full source branch name and a short
+description of the change. Keep that prefix when squashing a PR.
 
 ```text
-release/1.0.0: library release with fixes
+fix/json-text-defaults: reject defaults without a text encoder
 feat/manifest-option: add manifest export option
-fix/json-text-defaults: reject defaults without a text marshaler
+chore/prepare-v3.1.0: prepare v3.1.0
 ```
-
-Use the full branch name as written. For example, on a branch named `feat/1.0.0`,
-the prefix is `feat/1.0.0: `. Prefer a description of the actual change over
-generic subjects such as "updates". For a squash merge, keep the source branch
-prefix in the resulting commit subject. This convention is not enforced by CI.
 
 ## Release versions
 
-Release branches use `release/x.y.z`, where `x.y.z` is the target library version,
-not a branch counter. From v1 onward:
+Follow [Semantic Versioning](https://semver.org/). Use a patch for compatible
+fixes, a minor release for compatible features and a new major version for
+incompatible changes. Check the [Go module path requirements](https://go.dev/doc/modules/version-numbers)
+when changing the major version.
 
-- `x` (major) changes for incompatible public contract changes.
-- `y` (minor) changes for backward-compatible functionality additions.
-- `z` (patch) changes for backward-compatible bug fixes.
-
-Reset the lower components to zero when increasing a major or minor version.
-Feature and fix branches normally describe the task; they do not need a version
-number. The branch prefix alone does not determine the release version.
-
-Maintainers publish versions with Git tags: `release/1.0.0` prepares `v1.0.0`.
-A release candidate uses a tag such as `v1.0.0-rc.1`. A branch name does not
-publish a module version. Never move or replace a published version tag.
-See [Semantic Versioning](https://semver.org/) and
-[Go module version numbering](https://go.dev/doc/modules/version-numbers)
-for the full rules, including module path requirements for v2 and later.
+Prepare the next release on `chore/prepare-vX.Y.Z` and merge it into `main`.
+After push CI succeeds, sign the annotated `vX.Y.Z` tag on the verified
+commit. Pushing the tag starts the Release workflow. Never move or replace
+a published tag. Reserve temporary `release/X.Y.Z` branches for maintenance
+of an older line.
 
 ## Development
 
@@ -125,6 +93,10 @@ go test -race ./...
 go vet ./...
 ```
 
+CI checks formatting and module files, builds the packages, runs vet,
+Staticcheck and race tests, and compares each public package with the
+stable baseline using `apidiff`. Review behavioral changes separately.
+
 Tests should verify behavior useful to callers. Add a regression test for a bug
 fix and cover changed public behavior. Keep internal tests when they protect
 meaningful properties such as concurrency, secret handling or codec correctness;
@@ -133,23 +105,16 @@ with relevant benchmarks and before/after results.
 
 ## Coverage
 
-CI uploads Go coverage reports to Codecov for PR review. Project and patch
-coverage checks are informational: there is no required percentage, and upload
-failures do not block CI or releases. Test failures still fail CI. Use uncovered
-code to identify useful missing scenarios, not to add tests solely for a score.
+CI runs `go test -count=1 -race -cover -timeout=3m ./...` and prints coverage
+for each package in the test log. Test failures block CI and releases.
+Coverage has no minimum threshold.
 
-To inspect coverage locally:
+To inspect uncovered lines locally, run the following commands from the module root.
 
 ```sh
-go test -race -covermode=atomic -coverprofile=coverage.out ./...
+go test -count=1 -race -coverprofile=coverage.out ./...
 go tool cover -html=coverage.out
 ```
-
-Maintainers must enable `uchaloop/confmaker` in Codecov and configure its repository
-upload token as the GitHub Actions secret `CODECOV_TOKEN`. Do not put the token in
-source files. Fork PRs do not receive this secret; their upload availability
-follows Codecov's public-repository tokenless upload settings. The badge becomes
-available after a successful upload for `main`.
 
 ## Code style
 
@@ -164,19 +129,14 @@ available after a successful upload for `main`.
   they are reused, carry methods, or form a public contract. Apply the same code
   style to README and GoDoc examples.
 - Write GoDoc for callers: describe behavior, guarantees and relevant limits.
-  Internal comments should explain non-obvious reasons rather than restate code.
+  Keep implementation code self-explanatory and omit inline commentary.
+  Retain required compiler directives and tool annotations.
 
 ## Public naming exceptions
 
-The v3 API explicitly retains `Variable.Required`, `Variable.NotEmpty`,
-`Variable.Secret`, `Handle.BelongsTo` and `confcli.DescribeFlag.Requested` as
-exceptions to the boolean `Is` prefix convention. Do not rename these members
-or add duplicate aliases solely for style. Preserve ENV tags and JSON field names.
-The internal `confexport.variableJSON` fields `Required`, `NotEmpty` and `Secret`
-also retain these names as explicit exceptions, matching the existing JSON keys
-`required`, `notEmpty` and `secret`. Other new internal boolean names follow the
-convention. `confcli.Describe` is an
-operation returning a handled flag and an error, not a state predicate.
+Preserve the v3 names `Variable.Required`, `Variable.NotEmpty`,
+`Variable.Secret`, `Handle.BelongsTo` and `confcli.DescribeFlag.Requested`.
+Keep ENV tags and exported JSON keys stable.
 
 ## Compatibility and pull requests
 
@@ -184,10 +144,9 @@ Keep each pull request focused. Explain the problem, resulting behavior and
 validation performed. Update examples and documentation when behavior changes,
 and add a concise entry under the current unreleased version in [CHANGELOG.md](CHANGELOG.md).
 
-From v1 onward, compatibility includes more than Go signatures: ENV names and
-tags, parsing and default semantics, error categories, and the exported manifest
-schema are also contracts. Discuss changes to these contracts explicitly; an
-unchanged function signature does not make a behavior change compatible.
+Review ENV names and tags, parsing, default semantics, error categories and
+the exported manifest schema alongside Go signatures. Explain any changes
+to these contracts in the PR.
 
 Never include real credentials in code, examples, fixtures or issue reports.
 Preserve secret handling and the absence of values from diagnostic reports.
@@ -195,45 +154,17 @@ Manifest exports may contain non-secret defaults, so those must be safe to share
 
 ## Changelog style
 
-Use the same format in confmaker, confx and secret:
-
-- Keep newest versions first. Use `## [x.y.z] - Unreleased` once the target version
-  is known, or `## [Unreleased]` before choosing it. Do not add a separate target
-  release paragraph. Version headings omit `v`; Git tags include it.
-- At publication, replace `Unreleased` with the actual release date in
-  `YYYY-MM-DD` format. Do not infer publication dates from commit dates. Preserve
-  undated historical entries when the release date cannot be verified.
-- Group entries under `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`,
-  `Security`, in that order. Omit empty categories, even for small releases.
-- Write in English, using past-tense opening verbs such as `Added`, `Changed`,
-  `Removed` and `Fixed`. Each bullet describes one user-visible change, normally
-  in one or two sentences. Include internal work only when it explains a useful
-  result. Preserve necessary historical compatibility and retraction notes.
-- Prefix incompatible changes with `**Breaking:**` in their normal category and
-  explain the replacement or required action when applicable. Do not duplicate
-  them in a separate breaking-changes section.
-- Define heading links at the bottom of the file. An unreleased target compares
-  the last released tag with `HEAD`; a released version compares its predecessor
-  with its tag. Link the first release to its release page. Preserve explicit
-  historical exceptions for retracted or incorrectly tagged versions.
-- Separate headings, paragraphs and lists with one blank line. Wrap continuation
-  lines consistently and format API names as inline code.
-
-Example before publication:
-
-```markdown
-## [2.0.0] - Unreleased
-
-### Added
-
-- Added support for shared ENV fields.
-
-### Changed
-
-- **Breaking:** Renamed `EnvOption` to `LoaderOption`; update option declarations.
-
-[2.0.0]: https://github.com/uchaloop/confmaker/compare/v1.0.1...HEAD
-```
+- Add user-visible changes under `## [Unreleased]`. Use short English entries
+  in the past tense. Explain how to migrate from any `**Breaking:**` change.
+- Group entries under `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed` and
+  `Security`, in that order. Omit empty categories.
+- During release preparation, move the entries under a dated heading such as
+  `## [3.1.0] - 2026-12-17`. Keep `## [Unreleased]` at the top. The Release
+  workflow uses the dated section as its release notes.
+- Put link definitions at the end, starting with `[Unreleased]` comparing
+  the newest version tag with `HEAD`. List versions in descending order.
+  Compare each version with its predecessor and link the first release to
+  its tag page. Preserve documented exceptions for retracted tags.
 
 ## Secret integration tests
 
