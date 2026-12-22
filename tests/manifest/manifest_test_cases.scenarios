@@ -12,11 +12,23 @@ Feature: Configuration metadata
     When the caller loads the variables listed in the manifest
     Then the loader accepts the published names and skips ignored fields
 
-  # TestManifestRendersEnvExample, TestManifestOmitsSecretValueFromDefault, TestManifestIgnoresEnvDefault
-  Scenario: Expose safe examples
-    Given documented fields, secret defaults and legacy envDefault tags
-    When the manifest describes examples and defaults
-    Then examples retain documentation, secret values stay hidden and envDefault is ignored
+  # TestManifestVariableNamesAndDefaultText
+  Scenario: List ENV names with default text
+    Given a prefixed configuration with nested fields and defaults
+    When the caller reads variable names and default text in declaration order
+    Then the names include the prefixes and only the pool size and timeout have nonempty text
+
+  # TestManifestOmitsSecretValueFromDefault
+  Scenario: Hide a secret default
+    Given a password with a nonempty default
+    When the caller includes defaults
+    Then the password is marked secret and redacted with no default text
+
+  # TestManifestIgnoresEnvDefault
+  Scenario: Ignore legacy defaults
+    Given a duration with only an envDefault tag for its default
+    When the caller includes defaults
+    Then the duration stays in the zero state
 
   # TestBindRejectsNonStruct, TestBindReportsEveryProblemAtOnce
   Scenario: Report invalid schemas
@@ -24,8 +36,15 @@ Feature: Configuration metadata
     When the caller binds a configuration
     Then invalid input is rejected and independent problems are reported together
 
-  # TestManifestDefaultStates, TestManifestRenderedEmptyText
-  Scenario: Distinguish empty text from missing defaults
-    Given fields with different default states
+  # TestManifestDefaultStates
+  Scenario: Distinguish default states
+    Given a failing encoder, a zero field, a secret and a printable value
     When the caller includes defaults
-    Then a rendered empty string retains its rendered state
+    Then the manifest records one problem and the unrenderable, zero, redacted and rendered states
+    And the printable value is retained and the secret is absent from the result
+
+  # TestManifestRenderedEmptyText
+  Scenario: Distinguish empty text from missing defaults
+    Given a nonzero value whose encoder returns empty text
+    When the caller includes defaults
+    Then the empty text retains its rendered state

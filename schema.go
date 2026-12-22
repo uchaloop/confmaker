@@ -1,6 +1,7 @@
 package confmaker
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"reflect"
@@ -190,18 +191,19 @@ func (c *schemaCompiler) addLeaf(f reflect.StructField, spec fieldSpec, flags []
 	if spec.Name[0] >= '0' && spec.Name[0] <= '9' {
 		return fmt.Errorf("invalid final ENV key %q", spec.Name)
 	}
-	err := spec.applyFlags(flags)
+
+	flagErr := spec.applyFlags(flags)
 	isSecret, typeErr := inspectField(f.Type)
 	spec.IsSecret = slices.Contains(flags, "secret") || isSecret
-	if err == nil {
-		err = typeErr
-	}
+
+	err := cmp.Or(flagErr, typeErr)
 	if err == nil {
 		var codec fieldCodec
 
 		codec, err = makeFieldCodec(f)
 		spec.parse, spec.render, spec.format = codec.parse, codec.render, codec.format
 	}
+
 	if err == nil || spec.IsSecret {
 		c.fields = append(c.fields, spec)
 	}

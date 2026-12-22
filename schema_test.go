@@ -46,9 +46,25 @@ type schemaNested struct {
 	Items []string `env:"ITEMS"`
 }
 
+type secretCollectionsConfig struct {
+	Tokens []secret.Secret          `env:"TOKENS"`
+	Values map[string]secret.Secret `env:"VALUES"`
+}
+
 type invalidDefaults struct {
 	Unsupported chan int `env:"UNSUPPORTED"`
 }
+
+func (c *secretCollectionsConfig) SetDefaults() {
+	c.Tokens = []secret.Secret{secret.New("token-default")}
+	c.Values = map[string]secret.Secret{"key": secret.New("value-default")}
+}
+
+func (c *schemaConfig) SetDefaults() { schemaDefaultCalls.Add(1) }
+
+func (c *schemaNested) SetDefaults() { c.Items = []string{"default"} }
+
+func (*invalidDefaults) SetDefaults() { panic("invalid declaration must fail before defaults") }
 
 func TestBindRejectsACollision(t *testing.T) {
 	type pool struct {
@@ -87,7 +103,7 @@ func TestSecretPublishesNoDefault(t *testing.T) {
 	variable := manifested[struct {
 		Password secret.Secret `env:"PASSWORD"`
 	}](t, "confxapp")[0]
-	if len(variable.Default.Text) != 0 || (variable.Default.State == DefaultRendered) {
+	if len(variable.Default.Text) != 0 || variable.Default.State != DefaultRedacted {
 		t.Fatalf("a secret published a default: %+v", variable)
 	}
 
@@ -232,23 +248,79 @@ func TestDeclarationErrorsNameTheFieldPath(t *testing.T) {
 	})
 }
 
-func TestSecretCollectionsAreSensitive(t *testing.T) {
-	type config struct {
-		Tokens []secret.Secret          `env:"TOKENS"`
-		Values map[string]secret.Secret `env:"VALUES"`
+func TestInvalidFlagsPreserveSecretFields(t *testing.T) {
+	tests := []struct {
+		name      string
+		fieldType reflect.Type
+		flags     []string
+		wantErr   string
+	}{
+		{
+			name:      "secret after unknown flag",
+			fieldType: reflect.TypeFor[string](),
+			flags:     []string{"bad", "secret"},
+			wantErr:   `unknown env option "bad"`,
+		},
+		{
+			name:      "duplicate secret",
+			fieldType: reflect.TypeFor[string](),
+			flags:     []string{"secret", "secret"},
+			wantErr:   `repeated env option "secret"`,
+		},
+		{
+			name:      "flag error precedes invalid secret collection",
+			fieldType: reflect.TypeFor[[]**secret.Secret](),
+			flags:     []string{"bad"},
+			wantErr:   `unknown env option "bad"`,
+		},
 	}
-	vars := manifested[config](t, "app")
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var compiler schemaCompiler
+
+			field := reflect.StructField{Type: tt.fieldType}
+			err := compiler.addLeaf(field, fieldSpec{Name: "TOKEN"}, tt.flags)
+			if err == nil || err.Error() != tt.wantErr {
+				t.Fatalf("addLeaf error = %v, want %q", err, tt.wantErr)
+			}
+			if len(compiler.fields) != 1 {
+				t.Fatalf("got %d fields, want 1", len(compiler.fields))
+			}
+			spec := compiler.fields[0]
+			if spec.Name != "TOKEN" || !spec.IsSecret {
+				t.Fatalf("got name %q, secret %t", spec.Name, spec.IsSecret)
+			}
+			if spec.parse != nil || spec.render != nil || len(spec.format) != 0 {
+				t.Fatal("invalid field has a codec")
+			}
+		})
+	}
+}
+
+func TestSecretCollectionsAreSensitive(t *testing.T) {
+	vars := manifested[secretCollectionsConfig](t, "app")
+	if !reflect.DeepEqual(names(vars), []string{"APP_TOKENS", "APP_VALUES"}) {
+		t.Fatalf("unexpected collection keys: %v", names(vars))
+	}
 	for _, v := range vars {
-		if !v.Secret {
-			t.Fatal("collection not sensitive")
+		if !v.Secret || v.Default.State != DefaultRedacted || len(v.Default.Text) != 0 {
+			t.Fatalf("expected a redacted default for %s", v.Name)
 		}
 	}
-	cfg, err := Load[config](
-		"app",
-		WithEnv(map[string]string{"APP_TOKENS": `["one","two"]`, "APP_VALUES": `{"key":"three"}`}),
-	)
-	if err != nil || len(cfg.Tokens) != 2 || cfg.Values["key"].Reveal() != "three" {
-		t.Fatalf("collection load: %v", err)
+}
+
+func TestSecretCollectionsLoad(t *testing.T) {
+	env := map[string]string{"APP_TOKENS": `["one","two"]`, "APP_VALUES": `{"key":"three"}`}
+	cfg, err := Load[secretCollectionsConfig]("app", WithEnv(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Tokens) != 2 || cfg.Tokens[0].Reveal() != "one" || cfg.Tokens[1].Reveal() != "two" {
+		t.Fatal("unexpected secret slice")
+	}
+	if len(cfg.Values) != 1 || cfg.Values["key"].Reveal() != "three" {
+		t.Fatal("unexpected secret map")
 	}
 }
 
@@ -338,8 +410,6 @@ func TestDirectStructENVFieldIsRejected(t *testing.T) {
 	}](t)
 }
 
-func (c *schemaConfig) SetDefaults() { schemaDefaultCalls.Add(1) }
-
 func TestLoaderLoadsWithoutEncoder(t *testing.T) {
 	schemaDefaultCalls.Store(0)
 	loader := MakeLoader(WithEnv(map[string]string{"CONFXSCHEMA_VALUE": "abcd"}))
@@ -365,8 +435,6 @@ func TestLoaderLoadsWithoutEncoder(t *testing.T) {
 	}
 }
 
-func (c *schemaNested) SetDefaults() { c.Items = []string{"default"} }
-
 func TestLoadersDoNotShareValues(t *testing.T) {
 	t.Parallel()
 
@@ -388,8 +456,6 @@ func TestLoadersDoNotShareValues(t *testing.T) {
 		t.Fatalf("shared config or invalid paths: %+v, %+v", first, second)
 	}
 }
-
-func (*invalidDefaults) SetDefaults() { panic("invalid declaration must fail before defaults") }
 
 func TestInvalidDeclarationFailsBeforeDefaults(t *testing.T) {
 	t.Parallel()
@@ -493,16 +559,20 @@ func TestSharedKeyResolution(t *testing.T) {
 			t.Fatal(vars)
 		}
 	}
+}
+
+func TestSharedKeyCollision(t *testing.T) {
 	type collision struct {
 		Host  string `env:"HOST"`
 		Other string `env:"APP_HOST,shared"`
 	}
-	if _, err := Manifest[collision](
-		"app",
-		WithSharedFields(),
-	); err == nil || !strings.Contains(err.Error(), "APP_HOST") || !strings.Contains(err.Error(), "Other") {
+	_, err := Manifest[collision]("app", WithSharedFields())
+	if err == nil || !strings.Contains(err.Error(), "APP_HOST") || !strings.Contains(err.Error(), "Other") {
 		t.Fatal(err)
 	}
+}
+
+func TestSharedKeyLeadingDigit(t *testing.T) {
 	type digit struct {
 		Token string `env:"2FA_TOKEN,shared"`
 	}

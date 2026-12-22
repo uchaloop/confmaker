@@ -1,10 +1,17 @@
 Feature: Manifest output
 
-  # TestExportPreparedManifest, TestWriteManifestJSON, TestWriteManifestMarkdown, TestEmptyManifestJSON, TestManifestExportRetainsSchema
+  # TestExportPreparedManifest, TestWriteManifestJSON, TestWriteManifestMarkdown, TestEmptyManifestJSON
   Scenario: Export a snapshot
     Given a prepared manifest with registrations or an empty result
     When the caller writes JSON or Markdown
     Then the output retains the declared schema and empty JSON has the expected shape
+
+  # TestManifestExportRetainsSchema
+  Scenario: Keep a field whose default cannot be rendered
+    Given APP_VALUE has a nonzero default and a text decoder without an encoder
+    When the caller includes defaults and exports JSON and Markdown
+    Then the manifest and JSON record a render problem and an unrenderable default for APP_VALUE
+    And both formats retain the field and Markdown marks it as Cannot render
 
   # TestManifestMarkdownEscaping, TestManifestMarkdownCode, TestMarkdownRegistrationHeadings, TestMarkdownUsesDeclaredPackageName
   Scenario: Render readable Markdown

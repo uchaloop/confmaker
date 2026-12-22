@@ -41,6 +41,8 @@ func (l *testLoader) WriteManifestMarkdown(w io.Writer) error {
 	return WriteMarkdown(w, manifest)
 }
 
+func (*invalidDefaultText) UnmarshalText([]byte) error { return nil }
+
 func singleManifestForTest[T any](name string) ([]confmaker.Variable, error) {
 	manifest, err := confmaker.Manifest[T](name, confmaker.IncludeDefaults())
 	if err != nil {
@@ -49,5 +51,3 @@ func singleManifestForTest[T any](name string) ([]confmaker.Variable, error) {
 
 	return manifest.Configs[0].Variables, nil
 }
-
-func (*invalidDefaultText) UnmarshalText([]byte) error { return nil }

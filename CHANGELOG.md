@@ -6,6 +6,10 @@ Entries are grouped by version and change type, with the newest version first.
 
 ## [Unreleased]
 
+### Changed
+
+- Changed the Markdown placeholder for missing or redacted defaults to an ASCII hyphen (`-`).
+
 ## [3.1.0] - 2026-12-17
 
 ### Added

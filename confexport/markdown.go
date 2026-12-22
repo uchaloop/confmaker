@@ -59,7 +59,7 @@ func WriteMarkdown(writer io.Writer, manifest confmaker.ManifestResult) error {
 				secret = "Yes"
 			}
 
-			defaultText := "—"
+			defaultText := "-"
 			if variable.Default.State == confmaker.DefaultUnrenderable {
 				defaultText = "Cannot render"
 			}

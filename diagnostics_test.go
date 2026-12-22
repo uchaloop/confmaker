@@ -35,6 +35,21 @@ type panicField string
 
 func (c *diagnosticConfig) SetDefaults() { c.Default = 7 }
 
+func (diagnosticValidation) Validate() error { return errors.New("private-validation-value") }
+
+func (diagnosticWaitConfig) Validate() error {
+	close(diagnosticValidationEntered)
+	<-diagnosticValidationRelease
+
+	return nil
+}
+
+func (diagnosticPanics) Validate() error { panic("original panic") }
+
+func (*diagnosticDefaultsConfig) SetDefaults() { diagnosticDefaultsCalls++ }
+
+func (*panicField) UnmarshalText([]byte) error { panic("decode") }
+
 func TestDiagnosticSourcesAndErrors(t *testing.T) {
 	loader := MakeLoader(
 		WithDiagnostics(),
@@ -93,8 +108,6 @@ func TestDiagnosticSourcesAndErrors(t *testing.T) {
 		t.Fatal("load error changed")
 	}
 }
-
-func (diagnosticValidation) Validate() error { return errors.New("private-validation-value") }
 
 func TestDiagnosticValidation(t *testing.T) {
 	var captured LoadReport
@@ -203,13 +216,6 @@ func TestDiagnosticOptions(t *testing.T) {
 	}
 }
 
-func (diagnosticWaitConfig) Validate() error {
-	close(diagnosticValidationEntered)
-	<-diagnosticValidationRelease
-
-	return nil
-}
-
 func TestDiagnosticConcurrentReaders(t *testing.T) {
 	loader := MakeLoader(WithDiagnostics(), WithEnv(nil))
 	loader.Register[diagnosticWaitConfig]("app")
@@ -240,8 +246,6 @@ func TestDiagnosticConcurrentReaders(t *testing.T) {
 		t.Fatal(loader.Report())
 	}
 }
-
-func (diagnosticPanics) Validate() error { panic("original panic") }
 
 func TestDiagnosticPanic(t *testing.T) {
 	loader := MakeLoader(
@@ -281,8 +285,6 @@ func TestDiagnosticHandlerPanicKeepsResult(t *testing.T) {
 		t.Fatal(loader.Report())
 	}
 }
-
-func (*diagnosticDefaultsConfig) SetDefaults() { diagnosticDefaultsCalls++ }
 
 func TestDiagnosticsDoNotRepeatProcessing(t *testing.T) {
 	loader := MakeLoader(WithDiagnostics(), WithEnv(nil))
@@ -429,8 +431,6 @@ func TestDiagnosticCallbackPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-func (*panicField) UnmarshalText([]byte) error { panic("decode") }
 
 func TestPanicMarksActiveField(t *testing.T) {
 	type config struct {

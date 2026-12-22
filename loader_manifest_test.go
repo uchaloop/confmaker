@@ -37,6 +37,13 @@ func (*manifestOnlyConfig) Validate() error { panic("Manifest called Validate") 
 
 func (*manifestPanicDefaults) SetDefaults() { panic("invalid manifest evaluated defaults") }
 
+func (*manifestSnapshotConfig) SetDefaults() { manifestDefaultsHook() }
+
+func (c *snapshotReader) SetDefaults() {
+	c.Token = 1
+	c.Key = 2
+}
+
 func TestLoaderManifestMatchesSingleConfig(t *testing.T) {
 	t.Parallel()
 	loader := MakeLoader()
@@ -198,8 +205,6 @@ func TestEmptyLoaderManifest(t *testing.T) {
 		t.Fatalf("got %v, %v", got, err)
 	}
 }
-
-func (*manifestSnapshotConfig) SetDefaults() { manifestDefaultsHook() }
 
 func TestLoaderManifestSnapshotsBeforeCallback(t *testing.T) {
 	withinDeadline(t, func() {
@@ -390,11 +395,6 @@ func TestLoadAndManifestRegistrationErrorOrder(t *testing.T) {
 	t.Run("Load", func(t *testing.T) {
 		check(t, loader.Load(), append([]problem{{kind: ErrorDeclaration}}, want...))
 	})
-}
-
-func (c *snapshotReader) SetDefaults() {
-	c.Token = 1
-	c.Key = 2
 }
 
 func TestSnapshotRegistrationIsolation(t *testing.T) {

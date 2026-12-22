@@ -1,10 +1,16 @@
 Feature: Default representations
 
-  # TestLoadDoesNotRenderDefaults, TestManifestRequiresEncoderForCustomDecoder, TestManifestAggregatesMarshalErrors
+  # TestLoadDoesNotRenderDefaults, TestManifestAggregatesMarshalErrors
   Scenario: Render only on request
-    Given custom decoders with missing or failing encoders
-    When the caller loads values and separately asks for rendered defaults
-    Then loading requires no rendering and the manifest collects all rendering failures
+    Given a custom encoder that fails for nonzero defaults
+    When the caller loads values and requests manifests with defaults
+    Then loading succeeds and manifests collect rendering failures in instance order
+
+  # TestManifestSkipsEncoderForZeroDefault
+  Scenario: Skip encoding a zero default
+    Given a zero value with a text decoder and no encoder
+    When the manifest includes defaults
+    Then the default state is zero and no render problem is recorded
 
   # TestPointerMarshalerInMapRoundTrips, TestDuplicateEncodedMapKeysAreRejected, TestDefaultsRenderForCollections
   Scenario: Preserve collection identity

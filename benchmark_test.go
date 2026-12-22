@@ -41,6 +41,10 @@ func (c *benchConfig) SetDefaults() {
 	c.Pool.MaxConnLifetime = time.Hour
 }
 
+func (cfg *benchEndpoints) SetDefaults() {
+	cfg.Values = []jsonEndpoint{{Host: "local", Delay: time.Second}}
+}
+
 func BenchmarkManifest(b *testing.B) {
 	b.ReportAllocs()
 
@@ -304,10 +308,6 @@ func BenchmarkSnapshotRegistrations(b *testing.B) {
 			}
 		})
 	}
-}
-
-func (cfg *benchEndpoints) SetDefaults() {
-	cfg.Values = []jsonEndpoint{{Host: "local", Delay: time.Second}}
 }
 
 func BenchmarkJSONStructCollections(b *testing.B) {

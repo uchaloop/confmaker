@@ -37,11 +37,17 @@ Feature: JSON collections in ENV
     And the same codec may accept NaN outside a key
     And duplicate numeric keys are rejected
 
-  # TestJSONByteHints, TestParseByteSlice
-  Scenario: Empty input hints follow the native byte representation
-    Given a collection of bytes or a distinct type based on uint8
-    When the loader receives empty input
-    Then byte collections request base64 and distinct numeric types request arrays
+  # TestJSONByteHints
+  Scenario: Choose empty input hints by element type
+    Given slices and arrays of bytes or a distinct uint8 type
+    When the codec selects an empty input hint
+    Then bytes request base64 and the distinct type requests an array
+
+  # TestParseByteSlice, TestJSONUint8Array
+  Scenario: Decode bytes and distinct numeric elements
+    Given a byte slice and a slice of a distinct uint8 type
+    When the parser receives base64 text for bytes and an array for numeric elements
+    Then the decoded values match and invalid base64 is rejected
 
   # TestJSONNullAndEmpty, TestOrdinaryArrayLength
   Scenario: Collection shape is preserved

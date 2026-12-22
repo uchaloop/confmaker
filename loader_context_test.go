@@ -50,6 +50,25 @@ func (e *panicMatchError) Is(error) bool {
 	return false
 }
 
+func (*cancelDefaults) SetDefaults() { stageCancel() }
+
+func (*cancelValidation) Validate() error {
+	stageCancel()
+
+	return nil
+}
+
+func (v *cancelText) UnmarshalText(raw []byte) error {
+	*v = cancelText(raw)
+	stageCancel()
+
+	return nil
+}
+
+func (*cancelTextConfig) Validate() error {
+	return errUnexpectedTextValidation
+}
+
 func TestLoadContextPanicDuringCancellationCheck(t *testing.T) {
 	tests := []struct {
 		name                 string
@@ -210,14 +229,6 @@ func TestLoadContextOwnerCanceled(t *testing.T) {
 	}
 }
 
-func (*cancelDefaults) SetDefaults() { stageCancel() }
-
-func (*cancelValidation) Validate() error {
-	stageCancel()
-
-	return nil
-}
-
 func TestLoadContextPublishedResult(t *testing.T) {
 	l := MakeLoader()
 	l.Register[contextConfig]("x")
@@ -322,17 +333,6 @@ func TestLoadContextCancellationReportBoundaries(t *testing.T) {
 			}
 		})
 	}
-}
-
-func (v *cancelText) UnmarshalText(raw []byte) error {
-	*v = cancelText(raw)
-	stageCancel()
-
-	return nil
-}
-
-func (*cancelTextConfig) Validate() error {
-	return errUnexpectedTextValidation
 }
 
 func TestLoadContextCanceledDuringUnmarshalText(t *testing.T) {

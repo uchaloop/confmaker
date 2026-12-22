@@ -23,6 +23,14 @@ type declaredKeysConfig struct {
 	Pass secret.Secret `env:"PASSWORD,required"`
 }
 
+func (*snapshotConfig) SetDefaults() {
+	_ = os.Setenv("CONFXSNAPSHOT_HOST", "set during load")
+}
+
+func (c *declaredKeysConfig) SetDefaults() {
+	c.Port = 5432
+}
+
 func TestWithEnvIsTheWholeEnvironment(t *testing.T) {
 	t.Setenv("CONFXENV_PORT", "9999")
 
@@ -69,10 +77,6 @@ func TestWithEnvGivenTwiceIsReported(t *testing.T) {
 	}
 }
 
-func (*snapshotConfig) SetDefaults() {
-	_ = os.Setenv("CONFXSNAPSHOT_HOST", "set during load")
-}
-
 func TestProcessEnvironmentIsTakenOnce(t *testing.T) {
 	t.Setenv("CONFXSNAPSHOT_HOST", "before load")
 
@@ -101,14 +105,12 @@ func TestProcessEnvironmentPreservesEqualsInValues(t *testing.T) {
 	}
 }
 
-func (c *declaredKeysConfig) SetDefaults() {
-	c.Port = 5432
-}
-
 func loadDeclaredKeys(env map[string]string) error {
-	_, err := Load[declaredKeysConfig]("confxservice", WithEnv(env))
+	if _, err := Load[declaredKeysConfig]("confxservice", WithEnv(env)); err != nil {
+		return err
+	}
 
-	return err
+	return nil
 }
 
 func TestCheckAcceptsDeclaredVariables(t *testing.T) {
