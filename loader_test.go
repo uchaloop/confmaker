@@ -35,6 +35,22 @@ type lateConfig struct {
 
 func (*loaderConfig) SetDefaults() { loaderDefaultCalls.Add(1) }
 
+func (*callbackConfig) SetDefaults() {
+	if hook := callbackDefaults.Load(); hook != nil {
+		(*hook)()
+	}
+}
+
+func (callbackConfig) Validate() error {
+	if hook := callbackValidate.Load(); hook != nil {
+		(*hook)()
+	}
+
+	return nil
+}
+
+func (*lateConfig) SetDefaults() { panic("SetDefaults ran for a late registration") }
+
 func TestValueBeforeLoad(t *testing.T) {
 	t.Parallel()
 
@@ -68,6 +84,86 @@ func TestRegisterAfterLoad(t *testing.T) {
 
 	if cfg, err := first.Value(); err != nil || cfg.Host != "db" {
 		t.Fatalf("got %+v, %v", cfg, err)
+	}
+}
+
+func TestRegisterRejectsCompletedLoadDuringPreparation(t *testing.T) {
+	t.Parallel()
+
+	loader := MakeLoader(WithEnv(nil))
+	option := configOption(func(*configSettings) {
+		if err := loader.Load(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	handle := loader.Register[lateConfig]("late", option)
+	checkRejectedRegistration(t, loader, handle, 0)
+}
+
+func TestRegisterRejectsActiveLoadDuringPreparation(t *testing.T) {
+	loader := MakeLoader(WithEnv(map[string]string{"FIRST_HOST": "db"}))
+	first := loader.Register[callbackConfig]("first")
+	started := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+
+	defaults := func() {
+		close(started)
+		<-release
+	}
+	callbackDefaults.Store(&defaults)
+	t.Cleanup(func() { callbackDefaults.Store(nil) })
+
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+
+	option := configOption(func(*configSettings) {
+		go func() { done <- loader.Load() }()
+
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatalf("load finished before SetDefaults: %v", err)
+		}
+	})
+
+	handle := loader.Register[lateConfig]("late", option)
+	resume()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	checkRejectedRegistration(t, loader, handle, 1)
+	if cfg, err := first.Value(); err != nil || cfg.Host != "db" {
+		t.Fatalf("got %+v, %v, want the original host", cfg, err)
+	}
+}
+
+func checkRejectedRegistration(t *testing.T, loader *Loader, handle *Handle[lateConfig], wantConfigs int) {
+	t.Helper()
+
+	if _, err := handle.Value(); !errors.Is(err, ErrRegisteredAfterLoad) {
+		t.Fatalf("got %v, want ErrRegisteredAfterLoad", err)
+	}
+	if handle.BelongsTo(loader) {
+		t.Fatal("rejected handle belongs to the loader")
+	}
+	if err := loader.Load(); err != nil {
+		t.Fatalf("rejected registration changed the load result: %v", err)
+	}
+
+	manifest, err := loader.Manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Configs) != wantConfigs {
+		t.Fatalf("got %d registrations, want %d", len(manifest.Configs), wantConfigs)
+	}
+	for _, cfg := range manifest.Configs {
+		if cfg.InstanceName == "late" {
+			t.Fatal("rejected registration appeared in the manifest")
+		}
 	}
 }
 
@@ -163,10 +259,8 @@ func TestLoadReportsErrorsFromEveryValidConfig(t *testing.T) {
 func TestNilLoaderOptionIsReported(t *testing.T) {
 	t.Parallel()
 
-	if err := MakeLoader(
-		nil,
-		WithEnv(nil),
-	).Load(); err == nil || !strings.Contains(err.Error(), "load option must not be nil") {
+	err := MakeLoader(nil, WithEnv(nil)).Load()
+	if err == nil || !strings.Contains(err.Error(), "load option must not be nil") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -174,23 +268,13 @@ func TestNilLoaderOptionIsReported(t *testing.T) {
 func TestEmptyLoaderLoads(t *testing.T) {
 	t.Parallel()
 
+	if err := MakeLoader().Load(); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := MakeLoader(WithEnv(nil)).Load(); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func (*callbackConfig) SetDefaults() {
-	if hook := callbackDefaults.Load(); hook != nil {
-		(*hook)()
-	}
-}
-
-func (callbackConfig) Validate() error {
-	if hook := callbackValidate.Load(); hook != nil {
-		(*hook)()
-	}
-
-	return nil
 }
 
 func withinDeadline(t *testing.T, run func()) {
@@ -339,8 +423,6 @@ func TestPanicDuringLoadFinishesTheLoad(t *testing.T) {
 	})
 }
 
-func (*lateConfig) SetDefaults() { panic("SetDefaults ran for a late registration") }
-
 func TestLateRegisterRunsNoUserCode(t *testing.T) {
 	t.Parallel()
 
@@ -370,7 +452,11 @@ func TestConflictReportDoesNotDependOnRegistrationOrder(t *testing.T) {
 			loader.Register[loaderConfig]("confxsame", WithPrefix(prefix))
 		}
 
-		reports = append(reports, loader.Load().Error())
+		err := loader.Load()
+		if err == nil {
+			t.Fatalf("expected registration errors for order %v", tt)
+		}
+		reports = append(reports, err.Error())
 	}
 
 	if reports[0] != reports[1] {
@@ -417,7 +503,11 @@ func TestReportDoesNotDependOnRegistrationOrder(t *testing.T) {
 			adds[i](loader)
 		}
 
-		reports = append(reports, loader.Load().Error())
+		err := loader.Load()
+		if err == nil {
+			t.Fatalf("expected registration errors for order %v", tt)
+		}
+		reports = append(reports, err.Error())
 	}
 
 	for _, report := range reports[1:] {

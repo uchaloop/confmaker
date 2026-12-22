@@ -11,6 +11,12 @@ import (
 	"github.com/uchaloop/confmaker/v3"
 )
 
+type invalidDefaultConfig struct {
+	Value invalidDefaultText `env:"VALUE"`
+}
+
+func (c *invalidDefaultConfig) SetDefaults() { c.Value = "unrenderable-default" }
+
 func TestExportPreparedManifest(t *testing.T) {
 	r := confmaker.ManifestResult{Configs: []confmaker.ConfigManifest{{
 		InstanceName: "app",
@@ -108,8 +114,8 @@ func TestWriteManifestMarkdown(t *testing.T) {
 
 	for _, text := range []string{
 		"## `confexport.envExampleConfig` (`app`)\n", "Required, non-empty", "API address<br>Use the staging endpoint",
-		"| `APP_TOKEN` | `Token` | `secret.Secret` | Required | Yes | — |",
-		"| `APP_COUNT` | `Count` | `int` | Optional | No | — |",
+		"| `APP_TOKEN` | `Token` | `secret.Secret` | Required | Yes | - |",
+		"| `APP_COUNT` | `Count` | `int` | Optional | No | - |",
 	} {
 		if !strings.Contains(output.String(), text) {
 			t.Fatalf("missing %q:\n%s", text, &output)
@@ -175,17 +181,53 @@ func TestEmptyManifestJSON(t *testing.T) {
 }
 
 func TestManifestExportRetainsSchema(t *testing.T) {
-	loader := makeTestLoader()
-	loader.Register[struct {
-		Value invalidDefaultText `env:"VALUE"`
-	}]("app")
-	for _, write := range []func(io.Writer) error{loader.WriteManifestJSON, loader.WriteManifestMarkdown} {
-		var output bytes.Buffer
+	manifest, err := confmaker.Manifest[invalidDefaultConfig]("app", confmaker.IncludeDefaults())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Problems) != 1 || manifest.Problems[0].Kind != confmaker.ErrorDefaultRender ||
+		manifest.Problems[0].VariableName != "APP_VALUE" {
+		t.Fatalf("expected a render problem for APP_VALUE, got %+v", manifest.Problems)
+	}
+	if len(manifest.Configs) != 1 || len(manifest.Configs[0].Variables) != 1 ||
+		manifest.Configs[0].Variables[0].Default.State != confmaker.DefaultUnrenderable {
+		t.Fatal("expected a single variable with an unrenderable default")
+	}
 
-		err := write(&output)
-		if err != nil || output.Len() == 0 {
-			t.Fatalf("render failure: %v, %q", err, &output)
-		}
+	var output bytes.Buffer
+
+	if err := WriteJSON(&output, manifest); err != nil {
+		t.Fatal(err)
+	}
+
+	var doc struct {
+		Configs  []configManifestJSON `json:"configs"`
+		Problems []problemJSON        `json:"problems"`
+	}
+
+	if err := json.Unmarshal(output.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Configs) != 1 || len(doc.Configs[0].Variables) != 1 {
+		t.Fatal("missing JSON schema for APP_VALUE")
+	}
+	variable := doc.Configs[0].Variables[0]
+	if variable.Name != "APP_VALUE" || variable.FieldPath != "Value" ||
+		variable.Default.State != confmaker.DefaultUnrenderable || variable.Default.Text != nil {
+		t.Fatalf("unexpected JSON variable: %+v", variable)
+	}
+	if len(doc.Problems) != 1 || doc.Problems[0].Kind != confmaker.ErrorDefaultRender ||
+		doc.Problems[0].VariableName != "APP_VALUE" {
+		t.Fatalf("unexpected JSON problems: %+v", doc.Problems)
+	}
+
+	output.Reset()
+	if err := WriteMarkdown(&output, manifest); err != nil {
+		t.Fatal(err)
+	}
+	const row = "| `APP_VALUE` | `Value` | `confexport.invalidDefaultText` | Optional | No | Cannot render |"
+	if !strings.Contains(output.String(), row) {
+		t.Fatalf("missing Markdown row for APP_VALUE: %s", &output)
 	}
 }
 

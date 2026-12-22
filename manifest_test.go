@@ -45,6 +45,18 @@ func (c *manifestConfig) SetDefaults() {
 	c.Timeout = 30 * time.Second
 }
 
+func (c *manifestV2Config) SetDefaults() {
+	c.Broken = 1
+	c.Password = "do-not-disclose"
+	c.Good = "hello"
+}
+
+func (*emptyRendered) UnmarshalText([]byte) error { return nil }
+
+func (emptyRendered) MarshalText() ([]byte, error) { return []byte{}, nil }
+
+func (c *emptyRenderedConfig) SetDefaults() { c.Value = 1 }
+
 func manifested[T any](t *testing.T, name string, opts ...ConfigOption) []Variable {
 	t.Helper()
 
@@ -101,7 +113,7 @@ func TestManifestReportsFieldMetadata(t *testing.T) {
 	}
 
 	pool := byName["CONFXSERVICE_POOL_MAX_CONNS"]
-	if pool.Default.Text != "2" || (pool.Default.State != DefaultRendered) {
+	if pool.Default.Text != "2" || pool.Default.State != DefaultRendered {
 		t.Errorf("the default from SetDefaults was not reported: %+v", pool)
 	}
 
@@ -165,7 +177,7 @@ func TestLoadAcceptsManifestKeys(t *testing.T) {
 	}
 }
 
-func TestManifestRendersEnvExample(t *testing.T) {
+func TestManifestVariableNamesAndDefaultText(t *testing.T) {
 	var out strings.Builder
 
 	for _, variable := range manifested[manifestConfig](t, "confxservice") {
@@ -186,12 +198,18 @@ func TestManifestRendersEnvExample(t *testing.T) {
 }
 
 func TestManifestOmitsSecretValueFromDefault(t *testing.T) {
-	variables := manifested[struct {
-		Password secret.Secret `env:"PASSWORD"`
-	}](t, "confxapp")
-	if strings.Contains(variables[0].Default.Text, "s3cr3t") {
-		t.Fatalf("a secret leaked into the manifest: %q", variables[0].Default.Text)
+	variables := manifested[manifestV2Config](t, "confxapp")
+	for _, variable := range variables {
+		if variable.Name != "CONFXAPP_PASSWORD" {
+			continue
+		}
+		if !variable.Secret || variable.Default.State != DefaultRedacted || len(variable.Default.Text) != 0 {
+			t.Fatal("expected a redacted password default")
+		}
+
+		return
 	}
+	t.Fatal("password field missing from manifest")
 }
 
 func TestManifestListsNestedAndEmbeddedFields(t *testing.T) {
@@ -333,34 +351,22 @@ func keys(m map[string]Variable) []string {
 	return out
 }
 
-func (c *manifestV2Config) SetDefaults() {
-	c.Broken = 1
-	c.Password = "do-not-disclose"
-	c.Good = "hello"
-}
-
 func TestManifestDefaultStates(t *testing.T) {
 	r, err := Manifest[manifestV2Config]("app", IncludeDefaults())
 	if err != nil || len(r.Problems) != 1 {
 		t.Fatalf("result: %+v %v", r, err)
 	}
 	v := r.Configs[0].Variables
-	if v[0].Default.State != DefaultUnrenderable ||
+	if len(v) != 4 || v[0].Default.State != DefaultUnrenderable ||
 		v[1].Default.State != DefaultZero ||
 		v[2].Default.State != DefaultRedacted ||
-		v[3].Default.Text != "hello" {
+		v[3].Default.State != DefaultRendered || v[3].Default.Text != "hello" {
 		t.Fatal(v)
 	}
 	if strings.Contains(fmt.Sprint(r), "do-not-disclose") {
 		t.Fatal("leaked secret")
 	}
 }
-
-func (*emptyRendered) UnmarshalText([]byte) error { return nil }
-
-func (emptyRendered) MarshalText() ([]byte, error) { return []byte{}, nil }
-
-func (c *emptyRenderedConfig) SetDefaults() { c.Value = 1 }
 
 func TestManifestRenderedEmptyText(t *testing.T) {
 	r, err := Manifest[emptyRenderedConfig]("app", IncludeDefaults())

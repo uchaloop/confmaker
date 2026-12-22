@@ -101,6 +101,32 @@ func (c *decoderOnlyDefaults) SetDefaults() {
 	c.Stream = map[string][]jsonStreamDecodeOnly{"key": {7}}
 }
 
+func (c *pairedJSONDefault) SetDefaults() { c.Values = []pairedJSONNumber{7} }
+
+func (c *jsonNaNDefault) SetDefaults() {
+	c.Values = []map[floatStructKey]int{{{Number: math.NaN()}: 1}}
+}
+
+func (*dualTextEncoder) UnmarshalText([]byte) error { return nil }
+
+func (v dualTextEncoder) AppendText(dst []byte) ([]byte, error) {
+	*v.calls = append(*v.calls, "append")
+	if v.err != nil {
+		return nil, v.err
+	}
+
+	return append(dst, "encoded"...), nil
+}
+
+func (v dualTextEncoder) MarshalText() ([]byte, error) {
+	*v.calls = append(*v.calls, "marshal")
+	if v.err != nil {
+		return nil, v.err
+	}
+
+	return []byte("encoded"), nil
+}
+
 func TestJSONDecoderOnlyDefaults(t *testing.T) {
 	m, err := Manifest[decoderOnlyDefaults]("app", IncludeDefaults())
 	if err != nil {
@@ -127,8 +153,6 @@ func TestJSONDecoderOnlyDefaults(t *testing.T) {
 		t.Fatalf("custom decoding changed: %+v", cfg)
 	}
 }
-
-func (c *pairedJSONDefault) SetDefaults() { c.Values = []pairedJSONNumber{7} }
 
 func TestJSONPairedCodecsRemainSupported(t *testing.T) {
 	m, err := Manifest[pairedJSONDefault]("app", IncludeDefaults())
@@ -173,10 +197,6 @@ func TestJSONAsymmetricDefaultEncoders(t *testing.T) {
 	}
 }
 
-func (c *jsonNaNDefault) SetDefaults() {
-	c.Values = []map[floatStructKey]int{{{Number: math.NaN()}: 1}}
-}
-
 func TestJSONRejectsNonReflexiveDefaultKeys(t *testing.T) {
 	m, err := Manifest[jsonNaNDefault]("app", IncludeDefaults())
 	if err != nil {
@@ -185,26 +205,6 @@ func TestJSONRejectsNonReflexiveDefaultKeys(t *testing.T) {
 	if m.Configs[0].Variables[0].Default.State != DefaultUnrenderable || len(m.Problems) != 1 {
 		t.Fatalf("invalid default exported: %+v", m)
 	}
-}
-
-func (*dualTextEncoder) UnmarshalText([]byte) error { return nil }
-
-func (v dualTextEncoder) AppendText(dst []byte) ([]byte, error) {
-	*v.calls = append(*v.calls, "append")
-	if v.err != nil {
-		return nil, v.err
-	}
-
-	return append(dst, "encoded"...), nil
-}
-
-func (v dualTextEncoder) MarshalText() ([]byte, error) {
-	*v.calls = append(*v.calls, "marshal")
-	if v.err != nil {
-		return nil, v.err
-	}
-
-	return []byte("encoded"), nil
 }
 
 func TestTextAppenderPriority(t *testing.T) {

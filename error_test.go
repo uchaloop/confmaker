@@ -14,6 +14,8 @@ var errValidationCause = errors.New("invalid pool size")
 
 type structuredValidationConfig struct{}
 
+func (structuredValidationConfig) Validate() error { return fmt.Errorf("pool: %w", errValidationCause) }
+
 func TestStructuredLoadErrors(t *testing.T) {
 	_, err := Load[struct {
 		Required string `env:"REQUIRED,required"`
@@ -51,8 +53,6 @@ func TestStructuredLoadErrors(t *testing.T) {
 		t.Fatal("errors.AsType does not find first problem")
 	}
 }
-
-func (structuredValidationConfig) Validate() error { return fmt.Errorf("pool: %w", errValidationCause) }
 
 func TestStructuredValidationCause(t *testing.T) {
 	_, err := Load[structuredValidationConfig]("app", WithEnv(nil))

@@ -12,6 +12,21 @@ Feature: Registration and publication
     When another configuration is registered
     Then the late handle reports a registration error without running user code
 
+  # TestRegisterRejectsCompletedLoadDuringPreparation
+  Scenario: Loading finishes while a registration is being prepared
+    Given an empty loader accepting registrations
+    When a registration option starts and completes loading before Register returns
+    Then the handle has no owner and Value returns ErrRegisteredAfterLoad
+    And the manifest stays empty and repeated loading succeeds
+
+  # TestRegisterRejectsActiveLoadDuringPreparation
+  Scenario: Loading is still active when registration preparation finishes
+    Given a loader with one registered configuration
+    When a second registration starts loading and returns while SetDefaults is blocked
+    Then the second handle has no owner and Value returns ErrRegisteredAfterLoad
+    And only the original registration remains in the manifest
+    And loading succeeds and the original host remains available after a repeated load
+
   # TestLoadRunsOnce, TestLoaderIsSafeForConcurrentUse, TestConcurrentLoadWaitsForTheResult
   Scenario: Share one execution
     Given multiple callers use one loader
@@ -24,11 +39,17 @@ Feature: Registration and publication
     When the loader gathers problems
     Then registration errors do not hide failures in other valid configurations
 
-  # TestNilLoaderOptionIsReported, TestEmptyLoaderLoads
-  Scenario: Construct an empty loader
-    Given no registrations
-    When Load runs with no options or a nil option
-    Then an empty loader succeeds and an invalid option is reported
+  # TestEmptyLoaderLoads
+  Scenario: Load without registrations
+    Given an empty loader
+    When the caller loads with no options or an empty environment
+    Then loading succeeds
+
+  # TestNilLoaderOptionIsReported
+  Scenario: Reject a nil loader option
+    Given an empty loader with a nil option and an empty environment
+    When the caller loads it
+    Then the error identifies the nil option
 
   # TestUserCodeMayUseTheLoaderWhileItLoads, TestPanicDuringLoadFinishesTheLoad
   Scenario: Finish loading across callbacks
@@ -36,11 +57,17 @@ Feature: Registration and publication
     When the loader calls that code
     Then state access does not deadlock and a panic leaves the loader in a terminal state
 
-  # TestConflictReportDoesNotDependOnRegistrationOrder, TestReportDoesNotDependOnRegistrationOrder, TestConflictStopsLoadBeforeDefaults
-  Scenario: Make conflicts deterministic
-    Given the same conflicting registrations in different orders
-    When the loader resolves their keys
-    Then conflicts precede defaults and reports are independent of registration order
+  # TestConflictReportDoesNotDependOnRegistrationOrder, TestReportDoesNotDependOnRegistrationOrder
+  Scenario: Keep registration errors deterministic
+    Given conflicting registrations or a mixture of valid and invalid registrations
+    When the caller changes registration order and calls Load
+    Then the error text remains identical across orders
+
+  # TestConflictStopsLoadBeforeDefaults
+  Scenario: Detect conflicts before defaults
+    Given two identical registrations with a defaults callback
+    When the caller loads the configuration
+    Then loading fails without calling the callback
 
   # TestCopiedHandleSharesTypedResult, TestHandleRegistrationMetadata
   Scenario: Keep handle identity

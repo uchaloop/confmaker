@@ -13,6 +13,12 @@ var errSensitiveInput = errors.New("sensitive cause")
 
 type sensitiveText string
 
+func (*sensitiveText) IsSensitive() {}
+
+func (s *sensitiveText) UnmarshalText(b []byte) error {
+	return fmt.Errorf("do-not-disclose: %w", errSensitiveInput)
+}
+
 func TestPointerToSecretIsMasked(t *testing.T) {
 	variables := manifested[struct {
 		Password *secret.Secret `env:"PASSWORD"`
@@ -56,12 +62,6 @@ func TestParseErrorBehindPointersNeverPrintsTheValue(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "FAKE") {
 		t.Fatalf("got %v", err)
 	}
-}
-
-func (*sensitiveText) IsSensitive() {}
-
-func (s *sensitiveText) UnmarshalText(b []byte) error {
-	return fmt.Errorf("do-not-disclose: %w", errSensitiveInput)
 }
 
 func TestSensitiveTagAndMarker(t *testing.T) {

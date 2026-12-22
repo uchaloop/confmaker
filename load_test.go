@@ -50,6 +50,30 @@ func (c widgetConfig) Validate() error {
 	return nil
 }
 
+func (c *ptrValidatedConfig) Validate() error {
+	return errors.New("always invalid")
+}
+
+func (c validatedAfterEnv) Validate() error {
+	if c.Endpoint != "valid" {
+		return errors.New("endpoint was not populated before validation")
+	}
+
+	return nil
+}
+
+func (c *defaultedConfig) SetDefaults() {
+	c.Host = "localhost:5432"
+	c.Timeout = 30 * time.Second
+	c.Retries = 3
+}
+
+func (poolValidationConfig) Validate() error {
+	return fmt.Errorf("pool: %w", errors.Join(errors.New("max_conns must be positive"), errPoolValidationCause))
+}
+
+func (c *loadConfigType) SetDefaults() { c.Port = 5432 }
+
 func loadWidget(env map[string]string, name string, opts ...ConfigOption) (widgetConfig, error) {
 	loadOpts := []LoadOption{WithEnv(env)}
 	for _, opt := range opts {
@@ -221,10 +245,6 @@ func TestValidateFailureFailsLoad(t *testing.T) {
 	}
 }
 
-func (c *ptrValidatedConfig) Validate() error {
-	return errors.New("always invalid")
-}
-
 func TestPointerReceiverValidateRuns(t *testing.T) {
 	t.Parallel()
 
@@ -236,14 +256,6 @@ func TestPointerReceiverValidateRuns(t *testing.T) {
 	); err == nil {
 		t.Fatal("expected pointer-receiver Validate to run and fail the build")
 	}
-}
-
-func (c validatedAfterEnv) Validate() error {
-	if c.Endpoint != "valid" {
-		return errors.New("endpoint was not populated before validation")
-	}
-
-	return nil
 }
 
 func TestValidateRunsAfterEnvironment(t *testing.T) {
@@ -309,12 +321,6 @@ func TestSecretWithoutEnvTagStaysZero(t *testing.T) {
 	if !got.WithoutEnv.IsZero() || !got.WithoutTags.IsZero() {
 		t.Fatal("Secret without an env tag was populated")
 	}
-}
-
-func (c *defaultedConfig) SetDefaults() {
-	c.Host = "localhost:5432"
-	c.Timeout = 30 * time.Second
-	c.Retries = 3
 }
 
 func TestSetDefaultsSurvivesAnUnsetVariable(t *testing.T) {
@@ -443,10 +449,6 @@ func TestSecretReadsAnyText(t *testing.T) {
 	}
 }
 
-func (poolValidationConfig) Validate() error {
-	return fmt.Errorf("pool: %w", errors.Join(errors.New("max_conns must be positive"), errPoolValidationCause))
-}
-
 func TestLoadPreservesValidationContextAndCause(t *testing.T) {
 	_, err := Load[poolValidationConfig]("store", WithEnv(nil))
 	if !errors.Is(err, errPoolValidationCause) {
@@ -462,8 +464,6 @@ func TestLoadPreservesValidationContextAndCause(t *testing.T) {
 		}
 	}
 }
-
-func (c *loadConfigType) SetDefaults() { c.Port = 5432 }
 
 func TestLoadTakesBothKindsOfOption(t *testing.T) {
 	t.Parallel()

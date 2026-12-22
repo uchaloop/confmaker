@@ -19,6 +19,16 @@ type describeConfig struct {
 
 type shortHelpWriter struct{}
 
+func (w exampleErrorWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func (c *describeConfig) SetDefaults() {
+	c.Host = "localhost"
+}
+
+func (shortHelpWriter) Write(data []byte) (int, error) {
+	return len(data) / 2, nil
+}
+
 func TestDescribeFlag(t *testing.T) {
 	tests := []struct {
 		format string
@@ -109,8 +119,6 @@ func TestDescribeFlagInvalidOrAbsent(t *testing.T) {
 	}
 }
 
-func (w exampleErrorWriter) Write([]byte) (int, error) { return 0, w.err }
-
 func TestDescribe(t *testing.T) {
 	tests := []string{"env", "markdown", "json"}
 
@@ -176,14 +184,6 @@ func TestDescribeErrors(t *testing.T) {
 	if _, err := Describe(loader, []string{"-describe=json"}, io.Discard); err == nil {
 		t.Fatal("manifest error lost")
 	}
-}
-
-func (c *describeConfig) SetDefaults() {
-	c.Host = "localhost"
-}
-
-func (shortHelpWriter) Write(data []byte) (int, error) {
-	return len(data) / 2, nil
 }
 
 func TestDescribeHelpShortWrite(t *testing.T) {

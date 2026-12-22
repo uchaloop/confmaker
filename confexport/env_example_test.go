@@ -39,6 +39,8 @@ func (c envExampleConfig) Validate() error {
 	panic("example generation must not validate")
 }
 
+func (w exampleErrorWriter) Write(p []byte) (int, error) { return 0, w.err }
+
 func TestWriteEnvExample(t *testing.T) {
 	t.Setenv("APP_HOST", "environment-must-not-appear")
 	loader := makeTestLoader()
@@ -91,8 +93,6 @@ func TestWriteEnvExampleEscapesCommentContent(t *testing.T) {
 		t.Fatal("raw control character in output")
 	}
 }
-
-func (w exampleErrorWriter) Write(p []byte) (int, error) { return 0, w.err }
 
 func TestWriteEnvExampleErrors(t *testing.T) {
 	loader := makeTestLoader()

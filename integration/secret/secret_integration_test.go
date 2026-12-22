@@ -38,6 +38,14 @@ func (c *secretConfig) SetDefaults() {
 	c.Empty = secret.New("")
 }
 
+func (e *secretDecodeError) Error() string { return "decoder rejected " + e.input }
+
+func (*rejectedSecret) UnmarshalText(raw []byte) error {
+	return &secretDecodeError{input: string(raw)}
+}
+
+func (c *numericConfig) SetDefaults() { c.Password = 12345 }
+
 func TestSecretLoadAndDescription(t *testing.T) {
 	tests := []struct {
 		name               string
@@ -123,12 +131,6 @@ func TestSecretLoadAndDescription(t *testing.T) {
 	}
 }
 
-func (e *secretDecodeError) Error() string { return "decoder rejected " + e.input }
-
-func (*rejectedSecret) UnmarshalText(raw []byte) error {
-	return &secretDecodeError{input: string(raw)}
-}
-
 func TestEmbeddedSecretParseErrorIsSanitized(t *testing.T) {
 	_, err := confmaker.Load[struct {
 		Password rejectedSecret `env:"PASSWORD"`
@@ -143,8 +145,6 @@ func TestEmbeddedSecretParseErrorIsSanitized(t *testing.T) {
 		t.Fatal("secret parser input or cause escaped")
 	}
 }
-
-func (c *numericConfig) SetDefaults() { c.Password = 12345 }
 
 func TestSharedKeyInheritsSecretType(t *testing.T) {
 	const input = "private-nonnumeric-input"
@@ -222,13 +222,21 @@ func TestSharedSecretPointerCollection(t *testing.T) {
 		t.Fatal("expected a secret and a nil element")
 	}
 
-	for _, name := range []string{"secret-first", "number-first"} {
-		t.Run(name, func(t *testing.T) {
+	tests := []struct {
+		name          string
+		isSecretFirst bool
+	}{
+		{name: "secret-first", isSecretFirst: true},
+		{name: "number-first"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			loader := confmaker.MakeLoader(
 				confmaker.WithDiagnostics(),
 				confmaker.WithEnv(map[string]string{"PASSWORD": invalid}),
 			)
-			if name == "secret-first" {
+			if tt.isSecretFirst {
 				loader.Register[secretListConfig]("")
 				loader.Register[numericConfig]("")
 			} else {

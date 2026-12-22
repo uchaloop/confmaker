@@ -33,6 +33,36 @@ func (k *floatStructKey) UnmarshalText(text []byte) error {
 	return nil
 }
 
+func (p pointerRendered) MarshalText() ([]byte, error) { return []byte(strconv.Itoa(p.n)), nil }
+
+func (p *pointerRendered) UnmarshalText(text []byte) error {
+	n, err := strconv.Atoi(string(text))
+	if err != nil {
+		return err
+	}
+	p.n = n
+
+	return nil
+}
+
+func (p *pointerMarshaled) MarshalText() ([]byte, error) { return []byte(strconv.Itoa(p.n)), nil }
+
+func (p *pointerMarshaled) UnmarshalText(text []byte) error {
+	n, err := strconv.Atoi(string(text))
+	if err != nil {
+		return err
+	}
+	p.n = n
+
+	return nil
+}
+
+func (c *countedByte) UnmarshalText(text []byte) error {
+	*c = countedByte(len(text))
+
+	return nil
+}
+
 func parseInto[T any](t *testing.T, raw string) (T, error) {
 	t.Helper()
 
@@ -187,7 +217,6 @@ func TestParseByteSlice(t *testing.T) {
 	if _, err := parseInto[[]byte](t, `"!"`); err == nil {
 		t.Fatal("accepted invalid base64")
 	}
-
 }
 
 func TestParseMaps(t *testing.T) {
@@ -225,24 +254,6 @@ func TestParseRejectsUnsupportedKind(t *testing.T) {
 	}
 }
 
-func (p pointerRendered) MarshalText() ([]byte, error) { return []byte(strconv.Itoa(p.n)), nil }
-
-func (p *pointerRendered) UnmarshalText(text []byte) error {
-	n, err := strconv.Atoi(string(text))
-	p.n = n
-
-	return err
-}
-
-func (p *pointerMarshaled) MarshalText() ([]byte, error) { return []byte(strconv.Itoa(p.n)), nil }
-
-func (p *pointerMarshaled) UnmarshalText(text []byte) error {
-	n, err := strconv.Atoi(string(text))
-	p.n = n
-
-	return err
-}
-
 func TestRenderNilPointer(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -271,12 +282,6 @@ func TestRenderPointerReceiverText(t *testing.T) {
 	if err != nil || got != "7" {
 		t.Fatalf("got %q, want %q", got, "7")
 	}
-}
-
-func (c *countedByte) UnmarshalText(text []byte) error {
-	*c = countedByte(len(text))
-
-	return nil
 }
 
 func TestParseUnsignedIntegers(t *testing.T) {

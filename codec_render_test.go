@@ -35,6 +35,19 @@ func (c *brokenTextConfig) SetDefaults() { c.Value = 1 }
 
 func (displayInt) String() string { return "display only" }
 
+func (encodeOnlyInt) MarshalText() ([]byte, error) { return []byte("not an integer"), nil }
+
+func (*duplicateTextKey) UnmarshalText([]byte) error { return nil }
+
+func (duplicateTextKey) MarshalText() ([]byte, error) { return []byte("same"), nil }
+
+func (c *nestedNilDefaultConfig) SetDefaults() {
+	var inner *string
+
+	c.Items = []**string{&inner, &inner}
+	c.Values = map[string]**string{"key": &inner}
+}
+
 func TestLoadDoesNotRenderDefaults(t *testing.T) {
 	if _, err := Load[brokenTextConfig]("app", WithEnv(nil)); err != nil {
 		t.Fatal(err)
@@ -71,8 +84,6 @@ func TestScalarRenderUsesParserSyntax(t *testing.T) {
 	}
 }
 
-func (encodeOnlyInt) MarshalText() ([]byte, error) { return []byte("not an integer"), nil }
-
 func TestMarshalOnlyScalarUsesItsParserSyntax(t *testing.T) {
 	raw, err := renderValue(reflect.ValueOf(encodeOnlyInt(7)))
 	if err != nil || raw != "7" {
@@ -80,7 +91,7 @@ func TestMarshalOnlyScalarUsesItsParserSyntax(t *testing.T) {
 	}
 }
 
-func TestManifestRequiresEncoderForCustomDecoder(t *testing.T) {
+func TestManifestSkipsEncoderForZeroDefault(t *testing.T) {
 	r, err := Manifest[struct {
 		Value countedByte `env:"VALUE"`
 	}]("app", IncludeDefaults())
@@ -88,10 +99,6 @@ func TestManifestRequiresEncoderForCustomDecoder(t *testing.T) {
 		t.Fatalf("zero default should not render: %+v %v", r, err)
 	}
 }
-
-func (*duplicateTextKey) UnmarshalText([]byte) error { return nil }
-
-func (duplicateTextKey) MarshalText() ([]byte, error) { return []byte("same"), nil }
 
 func TestDuplicateEncodedMapKeysAreRejected(t *testing.T) {
 	value := map[duplicateTextKey]string{1: "a", 2: "b"}
@@ -158,13 +165,6 @@ func TestDefaultsRenderForCollections(t *testing.T) {
 			t.Errorf("%s rendered as %q, want %q", name, rendered[name], expected)
 		}
 	}
-}
-
-func (c *nestedNilDefaultConfig) SetDefaults() {
-	var inner *string
-
-	c.Items = []**string{&inner, &inner}
-	c.Values = map[string]**string{"key": &inner}
 }
 
 func TestNestedPointerDefaultsRejectedBeforeLoad(t *testing.T) {

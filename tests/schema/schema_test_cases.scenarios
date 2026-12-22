@@ -1,16 +1,46 @@
 Feature: Configuration declarations
 
-  # TestBindRejectsACollision, TestBindAllowsTheSameNameUnderDifferentPrefixes, TestSharedKeyResolution
-  Scenario: Resolve duplicate keys
-    Given two fields with matching names
-    When the compiler applies prefixes and sharing rules
-    Then distinct prefixes are independent and collisions require compatible sharing
+  # TestBindAllowsTheSameNameUnderDifferentPrefixes
+  Scenario: Resolve nested prefixes
+    Given two nested fields with the same local name
+    When the manifest applies distinct parent prefixes
+    Then each field has its own final key
+
+  # TestSharedKeyResolution
+  Scenario: Resolve shared keys
+    Given shared and ordinary fields with nested prefixes and metadata
+    When the caller describes them with and without shared fields enabled
+    Then only enabled shared keys omit the instance prefix and field metadata is preserved
+
+  # TestBindRejectsACollision, TestSharedKeyCollision
+  Scenario: Reject duplicate final keys within a registration
+    Given two fields resolve to the same ENV key
+    When a manifest is requested with ordinary fields or an enabled shared field
+    Then the error identifies the duplicate key and conflicting declaration
+
+  # TestSharedKeyLeadingDigit
+  Scenario: Reject a leading digit after prefix resolution
+    Given a shared field named 2FA_TOKEN
+    When sharing removes the instance prefix
+    Then the declaration error identifies the invalid final key
+
+  # TestInvalidFlagsPreserveSecretFields
+  Scenario: Preserve sensitive declarations with invalid flags
+    Given a secret flag after an unknown flag, a repeated secret flag or an invalid collection of secrets with an unknown flag
+    When the compiler registers the field
+    Then the flag error takes precedence and the sensitive key is retained without a codec
 
   # TestSecretPublishesNoDefault, TestSecretCollectionsAreSensitive
-  Scenario: Keep defaults private
-    Given a secret field or collection containing secrets
-    When the manifest requests defaults
-    Then sensitive values have no public default
+  Scenario: Redact secret defaults
+    Given a secret scalar or a secret slice and map with nonempty defaults
+    When the manifest includes defaults
+    Then the expected secret fields are redacted with no default text
+
+  # TestSecretCollectionsLoad
+  Scenario: Load secret collections
+    Given a secret slice and map with defaults
+    When the environment supplies a JSON array and object
+    Then the loaded collections contain the supplied values
 
   # TestManifestReportsAnInvalidDeclaration, TestInstanceNameIsChecked, TestConfigErrorLabelsEveryLine, TestDeclarationErrorsNameTheFieldPath, TestDeclarationGrammar
   Scenario: Report declaration errors

@@ -46,7 +46,7 @@ func ExampleWriteMarkdown() {
 	//
 	// | ENV | Field | Type | Requirement | Secret | Default | Description |
 	// | --- | --- | --- | --- | --- | --- | --- |
-	// | `API_URL` | `URL` | `string` | Required, non-empty | No | — | Service endpoint |
+	// | `API_URL` | `URL` | `string` | Required, non-empty | No | - | Service endpoint |
 }
 
 func ExampleWriteJSON() {

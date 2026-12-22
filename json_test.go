@@ -95,6 +95,203 @@ type dynamicTextKey struct {
 	Data any
 }
 
+func (v *hintJSONSlice) UnmarshalJSON(raw []byte) error {
+	var text string
+
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return err
+	}
+
+	*v = hintJSONSlice{text}
+
+	return nil
+}
+
+func (v *hintJSONMap) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	var text string
+
+	if err := json.UnmarshalDecode(dec, &text); err != nil {
+		return err
+	}
+
+	*v = hintJSONMap{"value": text}
+
+	return nil
+}
+
+func (v *hintDualSlice) UnmarshalText(raw []byte) error {
+	*v = hintDualSlice{string(raw)}
+
+	return nil
+}
+
+func (*hintDualSlice) UnmarshalJSON([]byte) error {
+	return errors.New("JSON method must not override the text codec")
+}
+
+func (v *hintTextSlice) UnmarshalText(raw []byte) error {
+	*v = hintTextSlice{string(raw)}
+
+	return nil
+}
+
+func (v *hintTextMap) UnmarshalText(raw []byte) error {
+	*v = hintTextMap{"value": string(raw)}
+
+	return nil
+}
+
+func (v *hintTextArray) UnmarshalText(raw []byte) error {
+	v[0] = string(raw)
+
+	return nil
+}
+
+func (c *jsonCollectionConfig) SetDefaults() {
+	c.Headers = map[string]string{"old": "value"}
+	c.Ports = []int{80, 443}
+	c.Delays = map[string]time.Duration{"retry": time.Second}
+}
+
+func (*jsonOnlyObject) UnmarshalJSON([]byte) error { return nil }
+
+func (v *jsonTextValue) UnmarshalText(raw []byte) error {
+	v.value = string(raw)
+
+	return nil
+}
+
+func (v jsonTextValue) MarshalText() ([]byte, error) { return []byte(v.value), nil }
+
+func (v *jsonDualText) UnmarshalText(raw []byte) error {
+	v.Value = string(raw)
+
+	return nil
+}
+
+func (v *jsonDualText) MarshalText() ([]byte, error) { return []byte(v.Value), nil }
+
+func (*jsonDualText) UnmarshalJSON([]byte) error { panic("JSON method must not run") }
+
+func (*jsonDualText) MarshalJSON() ([]byte, error) { panic("JSON method must not run") }
+
+func (c *jsonTextDefaults) SetDefaults() {
+	c.Values = []jsonDualText{{Value: "hello"}}
+	c.Keys = map[jsonDualText]jsonDualText{{Value: "key"}: {Value: "value"}}
+	c.Times = []time.Time{time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
+}
+
+func (v *jsonReadOnlyText) UnmarshalText(raw []byte) error {
+	v.Value = string(raw)
+
+	return nil
+}
+
+func (c *jsonReadOnlyDefaults) SetDefaults() {
+	c.Values = []jsonReadOnlyText{{Value: "default"}}
+}
+
+func (d *streamDigest) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	value, err := dec.ReadValue()
+	if err != nil {
+		return err
+	}
+	*d = append((*d)[:0], value...)
+
+	return nil
+}
+
+func (*streamDigest) UnmarshalJSON([]byte) error { panic("streaming decoder takes precedence") }
+
+func (*jsonPrivate) UnmarshalJSON([]byte) error { return errors.New("synthetic secret") }
+
+func (v jsonPrivate) MarshalJSON() ([]byte, error) { panic("sensitive codec must not run") }
+
+func (cfg *jsonProtected) SetDefaults() { cfg.Values = []jsonPrivate{{token: "synthetic secret"}} }
+
+func (*jsonOpaque) UnmarshalJSON([]byte) error { return nil }
+
+func (v *jsonAppend) UnmarshalText(data []byte) error {
+	*v = jsonAppend(data)
+
+	return nil
+}
+
+func (v jsonAppend) AppendText(dst []byte) ([]byte, error) { return append(dst, v...), nil }
+
+func (*jsonHiddenCodec) UnmarshalJSON([]byte) error { return nil }
+
+func (k *jsonFloatKey) UnmarshalJSON(raw []byte) error {
+	var text string
+
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return err
+	}
+	number, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		return err
+	}
+	*k = jsonFloatKey(number)
+
+	return nil
+}
+
+func (k jsonFloatKey) MarshalJSON() ([]byte, error) {
+	return json.Marshal(strconv.FormatFloat(float64(k), 'g', -1, 64))
+}
+
+func (k *streamFloatKey) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	token, err := dec.ReadToken()
+	if err != nil {
+		return err
+	}
+	number, err := strconv.ParseFloat(token.String(), 32)
+	if err != nil {
+		return err
+	}
+	*k = streamFloatKey(number)
+
+	return nil
+}
+
+func (k streamFloatKey) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return enc.WriteToken(jsontext.String(strconv.FormatFloat(float64(k), 'g', -1, 32)))
+}
+
+func (*fallbackFloatKey) UnmarshalJSONFrom(*jsontext.Decoder) error { return errors.ErrUnsupported }
+
+func (k *fallbackFloatKey) UnmarshalJSON(raw []byte) error {
+	return (*jsonFloatKey)(k).UnmarshalJSON(raw)
+}
+
+func (cfg *floatKeyDefaults) SetDefaults() {
+	cfg.Keys = map[jsonFloatKey]int{jsonFloatKey(math.NaN()): 1}
+	cfg.Stream = map[streamFloatKey]int{streamFloatKey(math.NaN()): 1}
+}
+
+func (k *dynamicTextKey) UnmarshalText(data []byte) error {
+	if string(data) == "bytes" {
+		k.Data = []byte("bytes")
+	} else {
+		k.Data = string(data)
+	}
+
+	return nil
+}
+
+func (k dynamicTextKey) MarshalText() ([]byte, error) {
+	switch data := k.Data.(type) {
+	case string:
+		return []byte(data), nil
+	case []byte:
+		return data, nil
+	default:
+		return nil, errors.New("unexpected key type")
+	}
+}
+
+func (*rejectedJSONValue) UnmarshalJSON([]byte) error { return errSensitiveInput }
+
 func TestJSONRejectsNonReflexiveKeys(t *testing.T) {
 	tests := []string{`[{"NaN":1}]`, `[{"1":2,"NaN":3}]`}
 
@@ -132,40 +329,6 @@ func TestJSONTextNaNValuesRemainSupported(t *testing.T) {
 	}
 }
 
-func (v *hintJSONSlice) UnmarshalJSON(raw []byte) error {
-	var text string
-
-	if err := json.Unmarshal(raw, &text); err != nil {
-		return err
-	}
-
-	*v = hintJSONSlice{text}
-
-	return nil
-}
-
-func (v *hintJSONMap) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	var text string
-
-	if err := json.UnmarshalDecode(dec, &text); err != nil {
-		return err
-	}
-
-	*v = hintJSONMap{"value": text}
-
-	return nil
-}
-
-func (v *hintDualSlice) UnmarshalText(raw []byte) error {
-	*v = hintDualSlice{string(raw)}
-
-	return nil
-}
-
-func (*hintDualSlice) UnmarshalJSON([]byte) error {
-	return errors.New("JSON method must not override the text codec")
-}
-
 func TestJSONCustomDecoderEmptyHint(t *testing.T) {
 	t.Run("UnmarshalJSON", func(t *testing.T) { checkCustomJSONHint(t, hintJSONSlice{"value"}) })
 	t.Run("UnmarshalJSONFrom", func(t *testing.T) { checkCustomJSONHint(t, hintJSONMap{"value": "value"}) })
@@ -193,24 +356,6 @@ func checkCustomJSONHint[T any](t *testing.T, want T) {
 	}
 }
 
-func (v *hintTextSlice) UnmarshalText(raw []byte) error {
-	*v = hintTextSlice{string(raw)}
-
-	return nil
-}
-
-func (v *hintTextMap) UnmarshalText(raw []byte) error {
-	*v = hintTextMap{"value": string(raw)}
-
-	return nil
-}
-
-func (v *hintTextArray) UnmarshalText(raw []byte) error {
-	v[0] = string(raw)
-
-	return nil
-}
-
 func TestJSONTextCollectionEmptyHint(t *testing.T) {
 	t.Run("text before JSON", func(t *testing.T) { checkJSONTextHint(t, hintDualSlice{"value"}) })
 	t.Run("slice", func(t *testing.T) { checkJSONTextHint(t, hintTextSlice{"value"}) })
@@ -228,12 +373,6 @@ func checkJSONTextHint[T any](t *testing.T, want T) {
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("text did not load: got %v, error %v", got, err)
 	}
-}
-
-func (c *jsonCollectionConfig) SetDefaults() {
-	c.Headers = map[string]string{"old": "value"}
-	c.Ports = []int{80, 443}
-	c.Delays = map[string]time.Duration{"retry": time.Second}
 }
 
 func TestJSONCollectionsAndTextValues(t *testing.T) {
@@ -334,16 +473,6 @@ func rejectJSONType[T any](t *testing.T) {
 	}
 }
 
-func (*jsonOnlyObject) UnmarshalJSON([]byte) error { return nil }
-
-func (v *jsonTextValue) UnmarshalText(raw []byte) error {
-	v.value = string(raw)
-
-	return nil
-}
-
-func (v jsonTextValue) MarshalText() ([]byte, error) { return []byte(v.value), nil }
-
 func TestJSONRejectsUnsupportedTypes(t *testing.T) {
 	rejectJSONType[struct{ Host string }](t)
 	rejectJSONType[*struct{ Host string }](t)
@@ -410,24 +539,6 @@ func FuzzJSONField(f *testing.F) {
 	})
 }
 
-func (v *jsonDualText) UnmarshalText(raw []byte) error {
-	v.Value = string(raw)
-
-	return nil
-}
-
-func (v *jsonDualText) MarshalText() ([]byte, error) { return []byte(v.Value), nil }
-
-func (*jsonDualText) UnmarshalJSON([]byte) error { panic("JSON method must not run") }
-
-func (*jsonDualText) MarshalJSON() ([]byte, error) { panic("JSON method must not run") }
-
-func (c *jsonTextDefaults) SetDefaults() {
-	c.Values = []jsonDualText{{Value: "hello"}}
-	c.Keys = map[jsonDualText]jsonDualText{{Value: "key"}: {Value: "value"}}
-	c.Times = []time.Time{time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
-}
-
 func TestJSONTextMethodsTakePrecedence(t *testing.T) {
 	variables, err := singleManifestForTest[jsonTextDefaults]("app")
 	if err != nil {
@@ -464,16 +575,6 @@ func TestJSONTextMethodsTakePrecedence(t *testing.T) {
 	}
 }
 
-func (v *jsonReadOnlyText) UnmarshalText(raw []byte) error {
-	v.Value = string(raw)
-
-	return nil
-}
-
-func (c *jsonReadOnlyDefaults) SetDefaults() {
-	c.Values = []jsonReadOnlyText{{Value: "default"}}
-}
-
 func TestJSONTextDefaultRequiresMarshaler(t *testing.T) {
 	loaded, err := Load[jsonReadOnlyDefaults]("app", WithEnv(map[string]string{"APP_VALUES": `["input"]`}))
 	if err != nil || loaded.Values[0].Value != "input" {
@@ -485,17 +586,6 @@ func TestJSONTextDefaultRequiresMarshaler(t *testing.T) {
 		t.Fatalf("%+v %v", r, err)
 	}
 }
-
-func (d *streamDigest) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	value, err := dec.ReadValue()
-	if err == nil {
-		*d = append((*d)[:0], value...)
-	}
-
-	return err
-}
-
-func (*streamDigest) UnmarshalJSON([]byte) error { panic("streaming decoder takes precedence") }
 
 func TestCustomJSONCollectionMethods(t *testing.T) {
 	tests := []string{`"deadbeef"`, "null", "[1,2]"}
@@ -577,11 +667,6 @@ func TestJSONStructCollections(t *testing.T) {
 	}
 }
 
-func (*jsonPrivate) UnmarshalJSON([]byte) error    { return errors.New("synthetic secret") }
-func (v jsonPrivate) MarshalJSON() ([]byte, error) { panic("sensitive codec must not run") }
-
-func (cfg *jsonProtected) SetDefaults() { cfg.Values = []jsonPrivate{{token: "synthetic secret"}} }
-
 func TestJSONPrivateCodecRedaction(t *testing.T) {
 	t.Parallel()
 
@@ -599,8 +684,6 @@ func TestJSONPrivateCodecRedaction(t *testing.T) {
 	}
 }
 
-func (*jsonOpaque) UnmarshalJSON([]byte) error { return nil }
-
 func TestJSONCodecDoesNotSuppressShapeCheck(t *testing.T) {
 	t.Parallel()
 
@@ -612,13 +695,6 @@ func TestJSONCodecDoesNotSuppressShapeCheck(t *testing.T) {
 		Plain  jsonDynamic
 	}](t)
 }
-
-func (v *jsonAppend) UnmarshalText(data []byte) error {
-	*v = jsonAppend(data)
-
-	return nil
-}
-func (v jsonAppend) AppendText(dst []byte) ([]byte, error) { return append(dst, v...), nil }
 
 func TestJSONTextAppenderAndBytes(t *testing.T) {
 	t.Parallel()
@@ -640,8 +716,6 @@ func TestJSONTextAppenderAndBytes(t *testing.T) {
 		t.Fatal("accepted null for a text type")
 	}
 }
-
-func (*jsonHiddenCodec) UnmarshalJSON([]byte) error { return nil }
 
 func TestJSONNestedSensitivity(t *testing.T) {
 	t.Parallel()
@@ -668,49 +742,6 @@ func TestJSONNestedSensitivity(t *testing.T) {
 	if err == nil || errors.Is(err, errSensitiveInput) || strings.Contains(err.Error(), "do-not-disclose") {
 		t.Fatal(err)
 	}
-}
-
-func (k *jsonFloatKey) UnmarshalJSON(raw []byte) error {
-	var text string
-
-	if err := json.Unmarshal(raw, &text); err != nil {
-		return err
-	}
-	number, err := strconv.ParseFloat(text, 64)
-	if err != nil {
-		return err
-	}
-	*k = jsonFloatKey(number)
-
-	return nil
-}
-
-func (k jsonFloatKey) MarshalJSON() ([]byte, error) {
-	return json.Marshal(strconv.FormatFloat(float64(k), 'g', -1, 64))
-}
-
-func (k *streamFloatKey) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	token, err := dec.ReadToken()
-	if err != nil {
-		return err
-	}
-	number, err := strconv.ParseFloat(token.String(), 32)
-	if err != nil {
-		return err
-	}
-	*k = streamFloatKey(number)
-
-	return nil
-}
-
-func (k streamFloatKey) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return enc.WriteToken(jsontext.String(strconv.FormatFloat(float64(k), 'g', -1, 32)))
-}
-
-func (*fallbackFloatKey) UnmarshalJSONFrom(*jsontext.Decoder) error { return errors.ErrUnsupported }
-
-func (k *fallbackFloatKey) UnmarshalJSON(raw []byte) error {
-	return (*jsonFloatKey)(k).UnmarshalJSON(raw)
 }
 
 func checkFloatKey[K ~float32 | ~float64](t *testing.T) {
@@ -748,11 +779,6 @@ func TestJSONFloatKeys(t *testing.T) {
 	}
 }
 
-func (cfg *floatKeyDefaults) SetDefaults() {
-	cfg.Keys = map[jsonFloatKey]int{jsonFloatKey(math.NaN()): 1}
-	cfg.Stream = map[streamFloatKey]int{streamFloatKey(math.NaN()): 1}
-}
-
 func TestJSONFloatKeyDefaults(t *testing.T) {
 	t.Parallel()
 
@@ -785,6 +811,13 @@ func TestJSONByteHints(t *testing.T) {
 			t.Errorf("%v: %s", tt.typ, hint)
 		}
 	}
+}
+
+func TestJSONUint8Array(t *testing.T) {
+	t.Parallel()
+
+	type status uint8
+
 	got, err := parseInto[[]status](t, "[1,2]")
 	if err != nil || !reflect.DeepEqual(got, []status{1, 2}) {
 		t.Fatal(got, err)
@@ -803,27 +836,6 @@ func TestScalarSensitivity(t *testing.T) {
 		if v.Secret != (v.Name != "PLAIN") {
 			t.Errorf("unexpected sensitivity for %s", v.Name)
 		}
-	}
-}
-
-func (k *dynamicTextKey) UnmarshalText(data []byte) error {
-	if string(data) == "bytes" {
-		k.Data = []byte("bytes")
-	} else {
-		k.Data = string(data)
-	}
-
-	return nil
-}
-
-func (k dynamicTextKey) MarshalText() ([]byte, error) {
-	switch data := k.Data.(type) {
-	case string:
-		return []byte(data), nil
-	case []byte:
-		return data, nil
-	default:
-		return nil, errors.New("unexpected key type")
 	}
 }
 
@@ -854,8 +866,6 @@ func TestJSONDynamicTextKey(t *testing.T) {
 	}
 }
 
-func (*rejectedJSONValue) UnmarshalJSON([]byte) error { return errSensitiveInput }
-
 func TestJSONParseCauseVisibility(t *testing.T) {
 	t.Parallel()
 
@@ -866,20 +876,28 @@ func TestJSONParseCauseVisibility(t *testing.T) {
 
 	const input = `["synthetic-value"]`
 
-	for _, name := range []string{"PUBLIC", "SECRET"} {
-		t.Run(name, func(t *testing.T) {
-			_, err := Load[config]("", WithEnv(map[string]string{name: input}))
+	tests := []struct {
+		name     string
+		key      string
+		isPublic bool
+	}{
+		{name: "PUBLIC", key: "PUBLIC", isPublic: true},
+		{name: "SECRET", key: "SECRET"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Load[config]("", WithEnv(map[string]string{tt.key: input}))
 			problems := ConfigErrors(err)
-			if len(problems) != 1 || problems[0].Kind != ErrorParse || problems[0].VariableName != name {
+			if len(problems) != 1 || problems[0].Kind != ErrorParse || problems[0].VariableName != tt.key {
 				t.Fatal("expected a parse error for the selected variable")
 			}
 
 			semantic, isSemantic := errors.AsType[*json.SemanticError](err)
-			isPublic := name == "PUBLIC"
-			if errors.Is(err, errSensitiveInput) != isPublic || isSemantic != isPublic {
+			if errors.Is(err, errSensitiveInput) != tt.isPublic || isSemantic != tt.isPublic {
 				t.Fatal("unexpected decoder cause visibility")
 			}
-			if isPublic {
+			if tt.isPublic {
 				if semantic.JSONPointer != "/0" {
 					t.Fatalf("unexpected pointer %q", semantic.JSONPointer)
 				}

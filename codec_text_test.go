@@ -33,28 +33,6 @@ func (c *replaceTextConfig) SetDefaults() {
 	c.Pointer = &v
 }
 
-func TestTextFieldsReplaceDefaults(t *testing.T) {
-	tests := []string{"env", ""}
-
-	for _, tt := range tests {
-		t.Run(tt, func(t *testing.T) {
-			cfg, err := Load[replaceTextConfig]("app", WithEnv(map[string]string{"APP_VALUE": tt, "APP_POINTER": tt}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := appendTextList{tt}
-			if !reflect.DeepEqual(cfg.Value, want) || cfg.Pointer == nil || !reflect.DeepEqual(*cfg.Pointer, want) {
-				t.Fatalf("value=%v pointer=%v, want %v", cfg.Value, cfg.Pointer, want)
-			}
-		})
-	}
-	cfg, err := Load[replaceTextConfig]("app", WithEnv(nil))
-	if err != nil || !reflect.DeepEqual(cfg.Value, appendTextList{"default"}) || cfg.Pointer == nil ||
-		!reflect.DeepEqual(*cfg.Pointer, appendTextList{"default"}) {
-		t.Fatalf("missing ENV changed defaults: %+v, %v", cfg, err)
-	}
-}
-
 func (m *money) UnmarshalText(text []byte) error {
 	parsed, err := strconv.ParseInt(string(text), 10, 64)
 	if err != nil {
@@ -80,6 +58,28 @@ func (c moneyConfig) Validate() error {
 	}
 
 	return nil
+}
+
+func TestTextFieldsReplaceDefaults(t *testing.T) {
+	tests := []string{"env", ""}
+
+	for _, tt := range tests {
+		t.Run(tt, func(t *testing.T) {
+			cfg, err := Load[replaceTextConfig]("app", WithEnv(map[string]string{"APP_VALUE": tt, "APP_POINTER": tt}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := appendTextList{tt}
+			if !reflect.DeepEqual(cfg.Value, want) || cfg.Pointer == nil || !reflect.DeepEqual(*cfg.Pointer, want) {
+				t.Fatalf("value=%v pointer=%v, want %v", cfg.Value, cfg.Pointer, want)
+			}
+		})
+	}
+	cfg, err := Load[replaceTextConfig]("app", WithEnv(nil))
+	if err != nil || !reflect.DeepEqual(cfg.Value, appendTextList{"default"}) || cfg.Pointer == nil ||
+		!reflect.DeepEqual(*cfg.Pointer, appendTextList{"default"}) {
+		t.Fatalf("missing ENV changed defaults: %+v, %v", cfg, err)
+	}
 }
 
 func TestCustomTypeParsesThroughItsOwnTextForm(t *testing.T) {
@@ -113,7 +113,7 @@ func TestCustomTypeKeepsItsDefaultAndRendersIt(t *testing.T) {
 	}
 
 	variable := manifested[moneyConfig](t, "app")[0]
-	if variable.Default.Text != "499" || (variable.Default.State != DefaultRendered) {
+	if variable.Default.Text != "499" || variable.Default.State != DefaultRendered {
 		t.Fatalf("the default did not render through the type: %+v", variable)
 	}
 }
